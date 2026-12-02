@@ -120,6 +120,12 @@ For historical reasons, every new admin policy has to be wired in seven places: 
 
 The comment above `FEATURE_POLICY_SPEC` in `extension.py` lists every site — that's the closest thing to a guardrail today. A future registration helper that derived most of these from a single declaration would be a welcome cleanup.
 
+## Preview a pull request in Binder
+
+Click the Binder badge in the pull request comments to open JupyterLab with that branch's Notebook Intelligence frontend and server extension installed. From the Launcher, create a Python notebook and try the change. After a new push, click the same badge again to start a session for the updated branch. The first launch for a commit can take several minutes while Binder builds the environment.
+
+You can test the notebook UI without signing in. The public preview includes no model credentials. Use a local development install for changes that need a personal API key or account.
+
 ## Development install
 
 You'll need Node.js 18 or newer to build the frontend. The `jlpm` command is JupyterLab's pinned version of [yarn](https://yarnpkg.com/) — install JupyterLab first to get it.
