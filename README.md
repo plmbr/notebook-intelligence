@@ -298,7 +298,7 @@ Per-user preferences (default on for the cell-output features) live in `config.j
 | `ANTHROPIC_API_KEY`                    | Claude → API Key (input is locked + blanked; the SDK reads the env directly) |
 | `ANTHROPIC_BASE_URL`                   | Claude → Base URL                                                            |
 | `NBI_ACP_CHAT_MODEL`                   | ACP → Chat model                                                             |
-| `OPENAI_API_KEY`                       | ACP → API Key (input is locked + blanked; the agent reads the env directly)  |
+| `OPENAI_API_KEY`                       | ACP → API Key (locked, blanked). Fallback for blank OpenAI-compatible keys   |
 | `OPENAI_BASE_URL`                      | ACP → Base URL                                                               |
 
 Inline chat calls the Anthropic API directly while the other Claude modes go through the Claude Code CLI, so a deployment can need a different model id for each. It uses `inline_chat_model`, falling back to `chat_model` when that is unset. `NBI_CLAUDE_CHAT_MODEL` therefore governs both surfaces: while it is set, a stored `inline_chat_model` is ignored and its control is disabled. Set `NBI_CLAUDE_INLINE_CHAT_MODEL` as well to pin inline chat to a different model — it takes precedence and re-enables nothing, so both surfaces stay administrator-controlled.

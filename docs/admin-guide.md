@@ -198,7 +198,9 @@ Recommended approach for clusters:
 - **Source secrets from your secret manager.** Vault, External Secrets Operator, AWS Secrets Manager, GCP Secret Manager, or KubeSpawner's `c.KubeSpawner.environment` callback can all populate the pod env from a secret backend at spawn time.
 - **Don't commit `config.json`.** Even the env-prefix base config should not contain keys; pull keys from env at spawn.
 
-`OPENAI_API_KEY` is shared by the OpenAI-compatible provider and the Codex ACP agent. When the provider's saved key is blank or `null`, chat and inline completions send that environment key to the configured `base_url`. This also applies when you set the variable only for ACP. A nonblank saved provider key takes precedence.
+`OPENAI_API_KEY` is shared by the OpenAI-compatible provider and the Codex ACP agent. When the provider's saved key is blank or `null`, chat and inline completions use that environment key. This also applies when you set the variable only for ACP. A nonblank saved provider key takes precedence.
+
+Chat and inline completions send the key to the configured `base_url`. If that field is blank, the SDK uses `OPENAI_BASE_URL`, which also pins the ACP base URL. If the field is blank and the variable is unset, the SDK uses `https://api.openai.com/v1`.
 
 `${ENV_VAR}`-style interpolation inside `config.json` is not currently supported. Tracked as a feature request.
 
