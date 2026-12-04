@@ -61,7 +61,8 @@ NBI started successfully but the configured provider returned an empty model lis
 A 401 from the LLM provider almost always means an expired or invalid API key.
 
 - **GitHub Copilot** — sign out and sign in again from NBI Settings → GitHub Copilot.
-- **OpenAI-compatible, LiteLLM-compatible, or Claude** — paste a fresh key in NBI Settings under the respective provider.
+- **OpenAI-compatible** — check the saved provider key in NBI Settings. If the field is blank, check `OPENAI_API_KEY` in the Jupyter server environment. Update the key that the endpoint rejected.
+- **LiteLLM-compatible or Claude** — paste a fresh key in NBI Settings under the respective provider.
 - **Stored Copilot token corrupted** — delete `~/.jupyter/nbi/user-data.json` and sign in again.
 
 A 401 from a managed-skills manifest fetch means `NBI_MANAGED_SKILLS_TOKEN` is missing or expired. The reconciler logs the failure and leaves installed managed skills in place.
