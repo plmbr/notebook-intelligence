@@ -2,7 +2,7 @@ name: Binder preview
 
 on:
   pull_request_target:
-    types: [opened]
+    types: [opened, reopened]
 
 jobs:
   comment:
