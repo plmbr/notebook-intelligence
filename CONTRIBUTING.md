@@ -120,6 +120,14 @@ For historical reasons, every new admin policy has to be wired in seven places: 
 
 The comment above `FEATURE_POLICY_SPEC` in `extension.py` lists every site — that's the closest thing to a guardrail today. A future registration helper that derived most of these from a single declaration would be a welcome cleanup.
 
+## Preview a pull request in Binder
+
+Click the Binder badge in the pull request comments to open JupyterLab with that branch's Notebook Intelligence frontend and server extension installed. From the Launcher, create a Python notebook and try the change. After a new push, click the same badge again to start a session for the updated branch. The first launch for a commit can take several minutes while Binder builds the environment.
+
+GitHub posts the badge when a PR is opened or reopened. If an existing PR has no badge, open `https://mybinder.org/v2/gh/<owner>/<repo>/<branch>?urlpath=lab` using the PR's source repository and branch. For a fork PR, use the fork owner's name. Encode any slash in the branch name as `%2F`.
+
+You can test the notebook UI without signing in. The public preview includes no model credentials. Both Binder and a local install run the PR's code. Review that code before signing in to Copilot or entering an API key, and use a local development install for tests that need credentials.
+
 ## Development install
 
 You'll need Node.js 18 or newer to build the frontend. The `jlpm` command is JupyterLab's pinned version of [yarn](https://yarnpkg.com/) — install JupyterLab first to get it.

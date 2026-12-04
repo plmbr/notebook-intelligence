@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install from the PR checkout. The wheel build compiles and bundles the labextension.
+python -m pip install --no-cache-dir 'jupyterlab>=4.6.4,<5' .
