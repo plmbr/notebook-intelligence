@@ -82,6 +82,35 @@ function setCapabilities() {
   };
 }
 
+// React warns about `selected` on an <option> once per module load, so this
+// has to be the first test to render the tab.
+describe('General tab selects', () => {
+  it('shows the saved providers through the selects, not option flags', async () => {
+    setCapabilities();
+    const setConfig = jest
+      .spyOn(NBIAPI, 'setConfig')
+      .mockResolvedValue(undefined);
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(general.render({ onSave: () => undefined })));
+    });
+
+    const values = Array.from(container.querySelectorAll('select')).map(
+      select => select.value
+    );
+    expect(values).toEqual(['ask', OPENAI, OPENAI]);
+    expect(
+      error.mock.calls.filter(([message]) => /selected/.test(String(message)))
+    ).toEqual([]);
+
+    error.mockRestore();
+    setConfig.mockRestore();
+  });
+});
+
 describe('General tab auto-save', () => {
   let setConfig: jest.SpyInstance;
 

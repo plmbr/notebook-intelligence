@@ -747,6 +747,12 @@ function SettingsPanelComponentGeneral(props: any) {
     inlineCompletionDebouncerDelay
   ]);
 
+  // A provider the capabilities no longer list shows as "None".
+  const providerSelectValue = (providerId: string) =>
+    llmProviders.some((provider: any) => provider.id === providerId)
+      ? providerId
+      : 'none';
+
   return (
     <div className="config-dialog">
       <div className="config-dialog-body">
@@ -804,6 +810,7 @@ function SettingsPanelComponentGeneral(props: any) {
                   >
                     <select
                       className="jp-mod-styled"
+                      value={providerSelectValue(chatModelProvider)}
                       disabled={settingLocks.chat_model_provider.locked}
                       onChange={event =>
                         updateModelOptionsForProvider(
@@ -813,24 +820,11 @@ function SettingsPanelComponentGeneral(props: any) {
                       }
                     >
                       {llmProviders.map((provider: any, index: number) => (
-                        <option
-                          key={index}
-                          value={provider.id}
-                          selected={provider.id === chatModelProvider}
-                        >
+                        <option key={index} value={provider.id}>
                           {provider.name}
                         </option>
                       ))}
-                      <option
-                        key={-1}
-                        value="none"
-                        selected={
-                          chatModelProvider === 'none' ||
-                          !llmProviders.find(
-                            provider => provider.id === chatModelProvider
-                          )
-                        }
-                      >
+                      <option key={-1} value="none">
                         {trans._p('model provider', 'None')}
                       </option>
                     </select>
@@ -855,17 +849,14 @@ function SettingsPanelComponentGeneral(props: any) {
                           >
                             <select
                               className="jp-mod-styled"
+                              value={chatModel}
                               disabled={settingLocks.chat_model_id.locked}
                               onChange={event =>
                                 setChatModel(event.target.value)
                               }
                             >
                               {chatModels.map((model: any, index: number) => (
-                                <option
-                                  key={index}
-                                  value={model.id}
-                                  selected={model.id === chatModel}
-                                >
+                                <option key={index} value={model.id}>
                                   {model.name}
                                 </option>
                               ))}
@@ -940,6 +931,7 @@ function SettingsPanelComponentGeneral(props: any) {
                 >
                   <select
                     className="jp-mod-styled"
+                    value={providerSelectValue(inlineCompletionModelProvider)}
                     disabled={
                       settingLocks.inline_completion_model_provider.locked
                     }
@@ -951,25 +943,11 @@ function SettingsPanelComponentGeneral(props: any) {
                     }
                   >
                     {llmProviders.map((provider: any, index: number) => (
-                      <option
-                        key={index}
-                        value={provider.id}
-                        selected={provider.id === inlineCompletionModelProvider}
-                      >
+                      <option key={index} value={provider.id}>
                         {provider.name}
                       </option>
                     ))}
-                    <option
-                      key={-1}
-                      value="none"
-                      selected={
-                        inlineCompletionModelProvider === 'none' ||
-                        !llmProviders.find(
-                          provider =>
-                            provider.id === inlineCompletionModelProvider
-                        )
-                      }
-                    >
+                    <option key={-1} value="none">
                       {trans._p('model provider', 'None')}
                     </option>
                   </select>
@@ -992,6 +970,7 @@ function SettingsPanelComponentGeneral(props: any) {
                     >
                       <select
                         className="jp-mod-styled"
+                        value={inlineCompletionModel}
                         disabled={
                           settingLocks.inline_completion_model_id.locked
                         }
@@ -1001,11 +980,7 @@ function SettingsPanelComponentGeneral(props: any) {
                       >
                         {inlineCompletionModels.map(
                           (model: any, index: number) => (
-                            <option
-                              key={index}
-                              value={model.id}
-                              selected={model.id === inlineCompletionModel}
-                            >
+                            <option key={index} value={model.id}>
                               {model.name}
                             </option>
                           )
