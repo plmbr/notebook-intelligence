@@ -104,6 +104,7 @@ from notebook_intelligence.credential_mask import (
     mask_settings_api_key,
     restore_masked_api_key,
     restore_masked_model_properties,
+    secret_property_ids,
 )
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, get_claude_config_dir, get_jupyter_root_dir, set_jupyter_root_dir, is_builtin_tool_enabled_in_env, is_provider_enabled_in_env, filter_models_by_enabled_providers, VALID_CODING_AGENT_LAUNCHERS, compute_effective_disabled_launchers, validate_coding_agent_launcher_ids, resolve_claude_cli_path, resolve_opencode_cli_path, resolve_pi_cli_path, resolve_copilot_cli_path, resolve_codex_cli_path, safe_anchor_uri, has_dangerous_text_codepoints, split_csv
 from notebook_intelligence.context_factory import RuleContextFactory
@@ -745,6 +746,27 @@ def _build_setting_locks_response(string_overrides: dict) -> dict:
     return locks
 
 
+def _live_model_properties(model_type: str, model_config) -> list:
+    """The live property objects of the model a config entry names."""
+    if not isinstance(model_config, dict):
+        return []
+    return ai_service_manager.get_model_properties(
+        model_type, model_config.get("provider", ""), model_config.get("model", "")
+    )
+
+
+def _mask_stored_model_config(model_type: str, model_config):
+    """A stored model entry for the capabilities response, secrets masked.
+
+    The entry holds only ids and values, so the ids a provider flags secret
+    come from the live model it names.
+    """
+    return mask_model_config(
+        model_config,
+        secret_property_ids(_live_model_properties(model_type, model_config)),
+    )
+
+
 def _scrub_credentials_for_wire(
     settings: dict, string_overrides: dict, api_key_lock: str = "claude_api_key"
 ) -> dict:
@@ -900,12 +922,14 @@ class GetCapabilitiesHandler(APIHandler):
             "embedding_models": filter_models_by_enabled_providers(
                 ai_service_manager.embedding_model_ids, is_provider_enabled
             ),
-            "chat_model": mask_model_config(nbi_config.chat_model),
+            "chat_model": _mask_stored_model_config("chat", nbi_config.chat_model),
             "chat_model_supports_vision": _resolve_supports_vision(
                 ai_service_manager
             ),
-            "inline_completion_model": mask_model_config(nbi_config.inline_completion_model),
-            "embedding_model": nbi_config.embedding_model,
+            "inline_completion_model": _mask_stored_model_config(
+                "inline-completion", nbi_config.inline_completion_model
+            ),
+            "embedding_model": mask_model_config(nbi_config.embedding_model),
             "chat_participants": [],
             "store_github_access_token": nbi_config.store_github_access_token,
             "inline_completion_debouncer_delay": nbi_config.inline_completion_debouncer_delay,
@@ -1265,8 +1289,12 @@ class ConfigHandler(APIHandler):
             # Re-apply the env override after the user's POST so locked fields
             # stay pinned; non-locked fields keep the user's value.
             if key == "chat_model":
+                # Restored against what GET masked: the entry with the admin
+                # pins applied, then the live model.
                 value = restore_masked_model_properties(
-                    value, ai_service_manager.nbi_config.get("chat_model")
+                    value,
+                    ai_service_manager.nbi_config.chat_model,
+                    _live_model_properties("chat", value),
                 )
                 value = apply_string_overrides(
                     value, self.string_overrides, CHAT_MODEL_OVERRIDES
@@ -1276,7 +1304,9 @@ class ConfigHandler(APIHandler):
                 has_model_change = True
             elif key == "inline_completion_model":
                 value = restore_masked_model_properties(
-                    value, ai_service_manager.nbi_config.get("inline_completion_model")
+                    value,
+                    ai_service_manager.nbi_config.inline_completion_model,
+                    _live_model_properties("inline-completion", value),
                 )
                 value = apply_string_overrides(
                     value, self.string_overrides, INLINE_COMPLETION_MODEL_OVERRIDES

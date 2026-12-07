@@ -132,7 +132,7 @@ describe('ModelPropertyField secret', () => {
 
     const input = container.querySelector('input') as HTMLInputElement;
     expect(input.type).toBe('password');
-    expect(input.autocomplete).toBe('new-password');
+    expect(input.autocomplete).toBe('off');
   });
 
   it('keeps a plain property as text', () => {

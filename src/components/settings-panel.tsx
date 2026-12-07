@@ -35,6 +35,7 @@ import { SettingsPanelComponentClaudeMCP } from './claude-mcp-panel';
 import { SettingsPanelComponentPlugins } from './plugins-panel';
 import { SettingsPanelComponentPerf } from './perf-panel';
 import { writeTextToClipboard } from '../utils';
+import { nextSecretValue, SECRET_MASK } from '../secret-mask';
 import {
   CHATBOOK_EXECUTION_MODES,
   clampChatbookExecutionMode,
@@ -118,10 +119,17 @@ function useNbiPolicies() {
 const OPENAI_COMPATIBLE_CHAT_MODEL_ID = 'openai-compatible-chat-model';
 
 /**
- * What the server sends in place of a stored API key (see
- * credential_mask.py). Posting it back leaves the stored key as it is.
+ * Props for a key input. `type="password"` on its own invites browser and
+ * password-manager fills, and every change auto-saves, so accepting one would
+ * replace the stored key at once.
  */
-const SECRET_MASK = '********';
+const SECRET_INPUT_PROPS = {
+  type: 'password',
+  autoComplete: 'off',
+  'data-1p-ignore': true,
+  'data-lpignore': 'true',
+  'data-bwignore': 'true'
+} as const;
 
 /**
  * Select the mask when a key field gains focus, so the first keystroke or
@@ -223,8 +231,7 @@ export function ModelPropertyField(props: {
       </div>
       <input
         name={inputName}
-        type={property.secret ? 'password' : 'text'}
-        autoComplete={property.secret ? 'new-password' : undefined}
+        {...(property.secret ? SECRET_INPUT_PROPS : { type: 'text' })}
         placeholder={property.description}
         className="jp-mod-styled"
         spellCheck={false}
@@ -232,7 +239,11 @@ export function ModelPropertyField(props: {
         aria-invalid={showError ? true : undefined}
         onChange={event => {
           setTouched(true);
-          onChange(event.target.value);
+          onChange(
+            property.secret
+              ? nextSecretValue(property.value, event.target.value)
+              : event.target.value
+          );
         }}
         onFocus={property.secret ? selectMask : undefined}
         onBlur={() => setTouched(true)}
@@ -703,17 +714,28 @@ function SettingsPanelComponentGeneral(props: any) {
     }
   };
 
+  // The model property lists start empty and fill from the capabilities in the
+  // mount effect below. A save before that posts models with no properties,
+  // which replaces what config.json holds for them and leaves the next save's
+  // masked keys with nothing to stand for.
+  const [modelPropertiesLoaded, setModelPropertiesLoaded] = useState(false);
+
   useEffect(() => {
     updateModelOptionsForProvider(chatModelProvider, 'chat');
     updateModelOptionsForProvider(
       inlineCompletionModelProvider,
       'inline-completion'
     );
+    setModelPropertiesLoaded(true);
   }, []);
 
   useEffect(() => {
+    if (!modelPropertiesLoaded) {
+      return;
+    }
     handleSaveSettings();
   }, [
+    modelPropertiesLoaded,
     defaultChatMode,
     chatModelProvider,
     chatModel,
@@ -2265,8 +2287,7 @@ function SettingsPanelComponentClaude(props: any) {
                   </div>
                   <input
                     name="chat-model-id-input"
-                    type="password"
-                    autoComplete="new-password"
+                    {...SECRET_INPUT_PROPS}
                     placeholder={
                       settingLocks.claude_api_key.locked
                         ? lockedByEnvironmentTip(trans, 'ANTHROPIC_API_KEY')
@@ -2278,7 +2299,9 @@ function SettingsPanelComponentClaude(props: any) {
                     disabled={settingLocks.claude_api_key.locked}
                     title={lockedTip(trans, settingLocks.claude_api_key.locked)}
                     onFocus={selectMask}
-                    onChange={event => setApiKey(event.target.value)}
+                    onChange={event =>
+                      setApiKey(nextSecretValue(apiKey, event.target.value))
+                    }
                   />
                 </div>
                 <div className="form-field-row">
@@ -2503,8 +2526,7 @@ function SettingsPanelComponentAcp(props: any) {
                   </div>
                   <input
                     name="acp-api-key-input"
-                    type="password"
-                    autoComplete="new-password"
+                    {...SECRET_INPUT_PROPS}
                     placeholder={
                       settingLocks.acp_api_key.locked
                         ? lockedByEnvironmentTip(trans, 'OPENAI_API_KEY')
@@ -2516,7 +2538,9 @@ function SettingsPanelComponentAcp(props: any) {
                     disabled={settingLocks.acp_api_key.locked}
                     title={lockedTip(trans, settingLocks.acp_api_key.locked)}
                     onFocus={selectMask}
-                    onChange={event => setApiKey(event.target.value)}
+                    onChange={event =>
+                      setApiKey(nextSecretValue(apiKey, event.target.value))
+                    }
                   />
                 </div>
                 <div className="form-field-row">

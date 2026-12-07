@@ -11,7 +11,7 @@ import logging
 from notebook_intelligence import i18n
 from notebook_intelligence import github_copilot
 from notebook_intelligence import perf
-from notebook_intelligence.api import ButtonData, ChatModel, ChatbookContextProvider, ChatbookMentionProvider, EmbeddingModel, InlineCompletionModel, LLMProvider, ChatParticipant, ChatRequest, ChatResponse, CompletionContext, ContextRequest, Host, CompletionContextProvider, MCPPrompt, MCPServer, MarkdownData, NotebookIntelligenceExtension, RegistrationError, TelemetryEvent, TelemetryListener, Tool, Toolset
+from notebook_intelligence.api import ButtonData, ChatModel, ChatbookContextProvider, ChatbookMentionProvider, EmbeddingModel, InlineCompletionModel, LLMProvider, LLMProviderProperty, ChatParticipant, ChatRequest, ChatResponse, CompletionContext, ContextRequest, Host, CompletionContextProvider, MCPPrompt, MCPServer, MarkdownData, NotebookIntelligenceExtension, RegistrationError, TelemetryEvent, TelemetryListener, Tool, Toolset
 from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.config import NBIConfig
 from notebook_intelligence.github_copilot_chat_participant import GithubCopilotChatParticipant
@@ -635,6 +635,28 @@ class AIServiceManager(Host):
 
         return None
     
+    def get_model_properties(
+        self, model_type: str, provider_id: str, model_id: str
+    ) -> list[LLMProviderProperty]:
+        """The live property objects of a chat or inline completion model.
+
+        They hold the values loaded from config.json for the selected model and
+        keep the last values of a model that is no longer selected. Empty when
+        the provider or model is unknown.
+        """
+        provider = self.get_llm_provider(provider_id)
+        if provider is None:
+            return []
+        models = (
+            provider.chat_models
+            if model_type == "chat"
+            else provider.inline_completion_models
+        )
+        for model in models:
+            if model.id == model_id:
+                return list(model.properties)
+        return []
+
     @property
     def chat_model_ids(self) -> list[ChatModel]:
         model_ids = []

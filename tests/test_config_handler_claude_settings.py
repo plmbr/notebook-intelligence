@@ -80,6 +80,7 @@ def _manager(config, participant=None):
         nbi_config=config,
         default_chat_participant=participant,
         update_models_from_config=MagicMock(),
+        get_model_properties=MagicMock(return_value=[]),
         restart_acp_client=MagicMock(),
     )
 

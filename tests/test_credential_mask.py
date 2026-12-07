@@ -12,7 +12,9 @@ from notebook_intelligence.credential_mask import (
     mask_secret,
     mask_settings_api_key,
     restore_masked_api_key,
+    resolve_posted_secret,
     restore_masked_model_properties,
+    secret_property_ids,
 )
 from notebook_intelligence.llm_providers.litellm_compatible_llm_provider import (
     LiteLLMCompatibleLLMProvider,
@@ -210,6 +212,12 @@ class TestCapabilitiesResponse:
             "model": "m",
             "properties": [{"id": "api_key", "value": "sk-stored-inline"}],
         }
+        manager.nbi_config.embedding_model = {
+            "provider": "openai-compatible",
+            "model": "m",
+            "properties": [{"id": "api_key", "value": "sk-stored-embedding"}],
+        }
+        manager.get_model_properties.return_value = []
         monkeypatch.setattr(ext_module, "ai_service_manager", manager)
         # Capture the dict before it is serialized; most fields are mocks.
         monkeypatch.setattr(ext_module.json, "dumps", lambda obj, *a, **k: obj)
@@ -242,5 +250,121 @@ class TestCapabilitiesResponse:
             "sk-acp",
             "sk-stored-chat",
             "sk-stored-inline",
+            "sk-stored-embedding",
         ):
             assert secret not in repr(response)
+
+
+class TestResolvePostedSecret:
+    def test_the_mask_keeps_the_current_key(self):
+        assert resolve_posted_secret(SECRET_MASK, "sk-real") == "sk-real"
+
+    def test_part_of_the_mask_keeps_the_current_key(self):
+        assert resolve_posted_secret("*******", "sk-real") == "sk-real"
+        assert resolve_posted_secret("*", "sk-real") == "sk-real"
+
+    def test_text_typed_around_the_mask_drops_the_mask(self):
+        assert resolve_posted_secret(SECRET_MASK + "abc", "sk-real") == "abc"
+        assert resolve_posted_secret("abc" + SECRET_MASK, "sk-real") == "abc"
+
+    def test_a_real_key_and_an_empty_value_are_stored_as_posted(self):
+        assert resolve_posted_secret("sk-new", "sk-real") == "sk-new"
+        assert resolve_posted_secret("", "sk-real") == ""
+        assert resolve_posted_secret("a*b", "sk-real") == "a*b"
+
+    def test_nothing_current_yields_an_empty_key(self):
+        assert resolve_posted_secret(SECRET_MASK, None) == ""
+
+    def test_the_settings_key_follows_the_same_rules(self):
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK + "sk-new"}, {"api_key": "sk-real"}
+        ) == {"api_key": "sk-new"}
+        assert restore_masked_api_key(
+            {"api_key": "***"}, {"api_key": "sk-real"}
+        ) == {"api_key": "sk-real"}
+
+
+class TestLiveModelValues:
+    def _live(self, **values):
+        return [
+            LLMProviderProperty(prop_id, prop_id, prop_id, value, secret=prop_id != "base_url")
+            for prop_id, value in values.items()
+        ]
+
+    def test_the_live_value_stands_in_when_nothing_is_stored_for_the_model(self):
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "api_key", "value": SECRET_MASK}],
+        }
+        restored = restore_masked_model_properties(
+            posted,
+            {"provider": "other", "model": "o", "properties": []},
+            self._live(api_key="sk-live"),
+        )
+        assert restored["properties"] == [{"id": "api_key", "value": "sk-live"}]
+
+    def test_the_live_value_stands_in_for_a_property_the_entry_lacks(self):
+        stored = {"provider": "p", "model": "m", "properties": []}
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "api_key", "value": SECRET_MASK}],
+        }
+        restored = restore_masked_model_properties(
+            posted, stored, self._live(api_key="sk-live")
+        )
+        assert restored["properties"] == [{"id": "api_key", "value": "sk-live"}]
+
+    def test_the_stored_value_wins_for_the_same_model(self):
+        stored = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "api_key", "value": "sk-edited"}],
+        }
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "api_key", "value": SECRET_MASK}],
+        }
+        restored = restore_masked_model_properties(
+            posted, stored, self._live(api_key="sk-old")
+        )
+        assert restored["properties"] == [{"id": "api_key", "value": "sk-edited"}]
+
+    def test_a_flagged_property_other_than_api_key_follows_the_rules(self):
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [
+                {"id": "access_token", "value": SECRET_MASK + "tok"},
+                {"id": "base_url", "value": "***"},
+            ],
+        }
+        restored = restore_masked_model_properties(
+            posted, None, self._live(access_token="tok-live", base_url="https://x")
+        )
+        assert restored["properties"] == [
+            {"id": "access_token", "value": "tok"},
+            {"id": "base_url", "value": "***"},
+        ]
+
+    def test_secret_ids_come_from_the_flagged_properties(self):
+        live = self._live(access_token="t", base_url="u")
+        assert secret_property_ids(live) == {"access_token"}
+        assert secret_property_ids(None) == frozenset()
+
+    def test_mask_model_config_masks_the_ids_a_provider_flags(self):
+        stored = {
+            "provider": "p",
+            "model": "m",
+            "properties": [
+                {"id": "access_token", "value": "tok"},
+                {"id": "base_url", "value": "https://x"},
+            ],
+        }
+        assert mask_model_config(stored, {"access_token"})["properties"] == [
+            {"id": "access_token", "value": SECRET_MASK},
+            {"id": "base_url", "value": "https://x"},
+        ]
+        assert mask_model_config(stored)["properties"][0]["value"] == "tok"
