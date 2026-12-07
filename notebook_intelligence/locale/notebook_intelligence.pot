@@ -1162,6 +1162,10 @@ msgstr ""
 msgid "Enter a plugin name or the plugin@marketplace shorthand."
 msgstr ""
 
+#: notebook_intelligence/extension.py
+msgid "Enter the masked values again: the URL or command of %1 changed."
+msgstr ""
+
 #: notebook_intelligence/claude.py
 msgid "Entered plan mode"
 msgstr ""
@@ -2814,6 +2818,10 @@ msgstr ""
 
 #: src/components/perf-panel.tsx
 msgid "The turn ended in an error."
+msgstr ""
+
+#: notebook_intelligence/extension.py
+msgid "These MCP values are masked and have no saved value to keep: %1. Enter the real value."
 msgstr ""
 
 #: src/components/claude-mcp-panel.tsx
