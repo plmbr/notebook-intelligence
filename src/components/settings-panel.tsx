@@ -119,13 +119,18 @@ function useNbiPolicies() {
 const OPENAI_COMPATIBLE_CHAT_MODEL_ID = 'openai-compatible-chat-model';
 
 /**
- * Props for a key input. `type="password"` on its own invites browser and
- * password-manager fills, and every change auto-saves, so accepting one would
- * replace the stored key at once.
+ * Props for a key input. A saved login for the origin, such as a JupyterLab
+ * password, fills a password field it matches, and every change here
+ * auto-saves, so a fill would replace the key at once. Chrome also puts the
+ * saved username into a nearby text field, such as the model id.
+ * `autoComplete="off"` does not stop that, since browsers ignore it for
+ * password fields; `new-password` does. The cost is that a browser may offer to
+ * generate a password. The `data-*` attributes keep the extension-based
+ * password managers away, which do not read `autocomplete`.
  */
 const SECRET_INPUT_PROPS = {
   type: 'password',
-  autoComplete: 'off',
+  autoComplete: 'new-password',
   'data-1p-ignore': true,
   'data-lpignore': 'true',
   'data-bwignore': 'true'

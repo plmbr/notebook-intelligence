@@ -204,7 +204,7 @@ describe('ModelPropertyField key edits', () => {
     const input = renderKey(() => undefined);
 
     expect(input.type).toBe('password');
-    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.getAttribute('autocomplete')).toBe('new-password');
     expect(input.getAttribute('data-1p-ignore')).not.toBeNull();
     expect(input.getAttribute('data-lpignore')).toBe('true');
   });
