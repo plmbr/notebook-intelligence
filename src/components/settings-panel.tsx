@@ -180,6 +180,18 @@ function savedProperties(
   return properties.map(({ id, value }) => ({ id, value }));
 }
 
+function modelOptionsForProvider(
+  models: any[],
+  providerId: string,
+  selectedModelId: string
+) {
+  const providerModels = models.filter(model => model.provider === providerId);
+  const selectedModel =
+    providerModels.find(model => model.id === selectedModelId) ||
+    providerModels[0];
+  return { providerModels, selectedModel };
+}
+
 export function ModelPropertyField(props: {
   property: {
     id: string;
@@ -518,11 +530,29 @@ function SettingsPanelComponentGeneral(props: any) {
   const trans = useTrans();
   const nbiConfig = NBIAPI.config;
   const llmProviders = nbiConfig.llmProviders;
-  const [chatModels, setChatModels] = useState([]);
-  const [inlineCompletionModels, setInlineCompletionModels] = useState([]);
+  const [initialChatOptions] = useState(() =>
+    modelOptionsForProvider(
+      nbiConfig.chatModels,
+      nbiConfig.chatModel.provider,
+      nbiConfig.chatModel.model
+    )
+  );
+  const [initialInlineOptions] = useState(() =>
+    modelOptionsForProvider(
+      nbiConfig.inlineCompletionModels,
+      nbiConfig.inlineCompletionModel.provider,
+      nbiConfig.inlineCompletionModel.model
+    )
+  );
+  const [chatModels, setChatModels] = useState(
+    initialChatOptions.providerModels
+  );
+  const [inlineCompletionModels, setInlineCompletionModels] = useState(
+    initialInlineOptions.providerModels
+  );
   const isInClaudeCodeMode = nbiConfig.isInClaudeCodeMode;
 
-  const handleSaveSettings = async () => {
+  const settingsConfig = () => {
     const config: any = {
       default_chat_mode: defaultChatMode,
       chat_model: {
@@ -545,9 +575,7 @@ function SettingsPanelComponentGeneral(props: any) {
       config.store_github_access_token = storeGitHubAccessToken;
     }
 
-    await NBIAPI.setConfig(config);
-
-    props.onSave();
+    return config;
   };
 
   const handleRefreshOllamaModelListClick = async () => {
@@ -563,12 +591,17 @@ function SettingsPanelComponentGeneral(props: any) {
   const [defaultChatMode, setDefaultChatMode] = useState<string>(
     nbiConfig.defaultChatMode
   );
-  const [chatModel, setChatModel] = useState<string>(nbiConfig.chatModel.model);
-  const [chatModelProperties, setChatModelProperties] = useState<any[]>([]);
+  const [chatModel, setChatModel] = useState<string>(
+    initialChatOptions.selectedModel?.id || nbiConfig.chatModel.model
+  );
+  const [chatModelProperties, setChatModelProperties] = useState<any[]>(
+    initialChatOptions.selectedModel?.properties || []
+  );
   const [inlineCompletionModelProperties, setInlineCompletionModelProperties] =
-    useState<any[]>([]);
+    useState<any[]>(initialInlineOptions.selectedModel?.properties || []);
   const [inlineCompletionModel, setInlineCompletionModel] = useState(
-    nbiConfig.inlineCompletionModel.model
+    initialInlineOptions.selectedModel?.id ||
+      nbiConfig.inlineCompletionModel.model
   );
   const [storeGitHubAccessToken, setStoreGitHubAccessToken] = useState(
     nbiConfig.storeGitHubAccessToken
@@ -576,6 +609,9 @@ function SettingsPanelComponentGeneral(props: any) {
   const [inlineCompletionDebouncerDelay, setInlineCompletionDebouncerDelay] =
     useState(nbiConfig.inlineCompletionDebouncerDelay);
   const { featurePolicies, settingLocks } = useNbiPolicies();
+  // Opening or remounting a tab is not an edit. Compare with the initialized
+  // payload so effect replay also cannot save an empty mount-time snapshot.
+  const previousSettings = useRef(JSON.stringify(settingsConfig()));
 
   const toggleExplainError = () => {
     NBIAPI.setConfig({
@@ -628,19 +664,15 @@ function SettingsPanelComponentGeneral(props: any) {
         ? nbiConfig.chatModel.model
         : nbiConfig.inlineCompletionModel.model;
 
-    const providerModels = models.filter(
-      (model: any) => model.provider === providerId
+    const { providerModels, selectedModel } = modelOptionsForProvider(
+      models,
+      providerId,
+      selectedModelId
     );
     if (modelType === 'chat') {
       setChatModels(providerModels);
     } else {
       setInlineCompletionModels(providerModels);
-    }
-    let selectedModel = providerModels.find(
-      (model: any) => model.id === selectedModelId
-    );
-    if (!selectedModel) {
-      selectedModel = providerModels?.[0];
     }
     if (selectedModel) {
       if (modelType === 'chat') {
@@ -682,15 +714,13 @@ function SettingsPanelComponentGeneral(props: any) {
   };
 
   useEffect(() => {
-    updateModelOptionsForProvider(chatModelProvider, 'chat');
-    updateModelOptionsForProvider(
-      inlineCompletionModelProvider,
-      'inline-completion'
-    );
-  }, []);
-
-  useEffect(() => {
-    handleSaveSettings();
+    const config = settingsConfig();
+    const serialized = JSON.stringify(config);
+    if (serialized === previousSettings.current) {
+      return;
+    }
+    previousSettings.current = serialized;
+    void NBIAPI.setConfig(config).then(() => props.onSave());
   }, [
     defaultChatMode,
     chatModelProvider,
