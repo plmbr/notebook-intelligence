@@ -13,10 +13,17 @@ export const SECRET_MASK = '********';
  * key. Selecting the mask on focus does not prevent that: a click, End or an
  * arrow key drops the selection, and some browsers drop it on mouseup.
  *
- * - Text typed or pasted next to the mask keeps the text and drops the mask.
+ * An edit to the mask is one insertion, deletion or replacement, so what is
+ * left of the mask sits at the ends of the new value:
+ *
+ * - Text typed or pasted into or next to the mask keeps the text and drops the
+ *   asterisks around it (`********abc`, `***x*****`, `x*****`).
  * - Part of the mask deleted, with nothing typed, keeps the mask. Clearing the
  *   field removes the key, and the mask is selected on focus for that.
  * - Anything else is taken as typed.
+ *
+ * A key that starts or ends with asterisks, typed over the mask, loses them.
+ * No provider issues one.
  */
 export function nextSecretValue(previous: string, next: string): string {
   if (previous !== SECRET_MASK || next === '' || next === SECRET_MASK) {
@@ -28,5 +35,6 @@ export function nextSecretValue(previous: string, next: string): string {
   if (/^\*+$/.test(next)) {
     return previous;
   }
-  return next;
+  const typed = next.replace(/^\*+/, '').replace(/\*+$/, '');
+  return next.length - typed.length <= SECRET_MASK.length ? typed : next;
 }

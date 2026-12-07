@@ -19,6 +19,17 @@ describe('nextSecretValue', () => {
     expect(nextSecretValue(SECRET_MASK, `abc${SECRET_MASK}`)).toBe('abc');
   });
 
+  it('drops the mask from text typed into the middle of it', () => {
+    expect(nextSecretValue(SECRET_MASK, '***x*****')).toBe('x');
+    expect(nextSecretValue(SECRET_MASK, '*xyz*******')).toBe('xyz');
+  });
+
+  it('drops what is left of the mask when typing replaces part of it', () => {
+    expect(nextSecretValue(SECRET_MASK, 'x*****')).toBe('x');
+    expect(nextSecretValue(SECRET_MASK, '**x**')).toBe('x');
+    expect(nextSecretValue(SECRET_MASK, '***sk-a*b**')).toBe('sk-a*b');
+  });
+
   it('keeps the mask when only part of it is deleted', () => {
     expect(nextSecretValue(SECRET_MASK, SECRET_MASK.slice(1))).toBe(
       SECRET_MASK
