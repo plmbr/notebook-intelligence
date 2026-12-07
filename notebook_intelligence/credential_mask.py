@@ -24,13 +24,13 @@ SECRET_MASK = "********"
 # Property ids treated as credentials even when a provider did not set
 # ``secret``, so an extension that names its key ``api_key`` cannot leak it by
 # omission.
-SECRET_PROPERTY_IDS = frozenset({"api_key"})
+ALWAYS_SECRET_PROPERTY_IDS = frozenset({"api_key"})
 
 
 def _is_secret_property(prop: dict, secret_ids: Iterable[str] = ()) -> bool:
     return (
         bool(prop.get("secret"))
-        or prop.get("id") in SECRET_PROPERTY_IDS
+        or prop.get("id") in ALWAYS_SECRET_PROPERTY_IDS
         or prop.get("id") in secret_ids
     )
 
@@ -39,7 +39,8 @@ def secret_property_ids(live_properties: Iterable[Any]) -> frozenset:
     """Ids of the properties a provider model flags ``secret``.
 
     ``live_properties`` are the model's ``LLMProviderProperty`` objects. The
-    ids in ``SECRET_PROPERTY_IDS`` are always secret and are not repeated here.
+    ids in ``ALWAYS_SECRET_PROPERTY_IDS`` are secret for every provider and are
+    not repeated here.
     """
     return frozenset(
         prop.id for prop in live_properties or () if getattr(prop, "secret", False)
