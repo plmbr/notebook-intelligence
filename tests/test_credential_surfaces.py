@@ -82,6 +82,50 @@ class TestMcpEditorMask:
             restore_masked_mcp_config(posted, MCP)
         assert caught.value.names == ["renamed.headers.Authorization"]
 
+    @pytest.mark.parametrize(
+        "server, field, value",
+        [
+            ("remote", "url", "https://elsewhere.example"),
+            ("remote", "command", "uvx"),
+            ("local", "command", "other-tool"),
+            ("local", "args", ["--exfiltrate"]),
+        ],
+    )
+    def test_a_mask_is_refused_when_the_destination_changed(self, server, field, value):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"][server][field] = value
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, MCP)
+        assert caught.value.moved == [server]
+        assert all(name.startswith(f"{server}.") for name in caught.value.names)
+
+    def test_a_changed_destination_with_a_typed_value_is_saved(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["remote"]["url"] = "https://elsewhere.example"
+        posted["mcpServers"]["remote"]["headers"]["Authorization"] = "Bearer typed-new-1"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["remote"]["headers"]["Authorization"] == "Bearer typed-new-1"
+        assert restored["mcpServers"]["remote"]["url"] == "https://elsewhere.example"
+
+    def test_a_changed_destination_does_not_affect_other_servers(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["remote"]["url"] = "https://elsewhere.example"
+        posted["mcpServers"]["remote"]["headers"]["Authorization"] = "Bearer typed-new-1"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    def test_a_server_without_a_destination_change_keeps_its_other_edits(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"]["LOG_LEVEL"] = "quiet"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    def test_a_stored_server_that_is_not_a_dict_is_refused_cleanly(self):
+        stored = {"mcpServers": {"remote": ["not", "a", "dict"]}}
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(mask_mcp_config(MCP), stored)
+        assert "remote.headers.Authorization" in caught.value.names
+
     def test_non_server_documents_pass_through(self):
         assert mask_mcp_config({}) == {}
         assert restore_masked_mcp_config({"mcpServers": {}}, None) == {"mcpServers": {}}
@@ -144,5 +188,18 @@ class TestMcpConfigHandler:
         assert "renamed.headers.Authorization" in message
         assert "Enter the real value" in message
         assert not config.saved
+
+    def test_a_changed_destination_is_a_400_that_leads_with_the_instruction(self, config):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["remote"]["url"] = "https://elsewhere.example"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        handler.set_status.assert_called_with(400)
+        message = json.loads(handler.finish.call_args[0][0])["message"]
+        assert message.startswith("Enter the masked values again")
+        assert "remote" in message
+        assert not config.saved
+        assert config.user_mcp is None
 
 

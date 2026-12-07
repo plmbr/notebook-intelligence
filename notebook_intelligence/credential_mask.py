@@ -202,6 +202,10 @@ def restore_masked_model_properties(
 # tends to use (``X-Api-Key``, ``MY_KEY``).
 _MCP_SECRET_NAME_PATTERNS = (*_SECRET_ENV_NAME_PATTERNS, "KEY", "PASS")
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
+# Where a server's credentials are sent. A mask stands for a stored value only
+# while these are unchanged: restoring it onto a new URL or command would hand
+# the stored credential to a different destination.
+_MCP_DESTINATION_FIELDS = ("url", "command", "args")
 
 
 def _is_secret_name(name: Any) -> bool:
@@ -260,44 +264,65 @@ def has_masked_mcp_values(config: Any) -> bool:
 
 
 class UnresolvedMaskError(ValueError):
-    """A posted mask has no stored value behind it. ``names`` lists each as
+    """A posted mask cannot be restored. ``names`` lists each as
     ``server.field.key`` so the handler can word the message in the user's
-    language."""
+    language. ``moved`` lists the servers whose ``url``, ``command`` or
+    ``args`` changed, whose masks are refused so the stored credential does
+    not follow the edit to a new destination."""
 
-    def __init__(self, names: list):
+    def __init__(self, names: list, moved: Any = ()):
         super().__init__(
-            "Masked MCP values with no saved value: " + ", ".join(names)
+            "Masked MCP values that cannot be restored: " + ", ".join(names)
         )
         self.names = list(names)
+        self.moved = list(moved)
+
+
+def _same_mcp_destination(posted: dict, stored: dict) -> bool:
+    return all(
+        posted.get(field) == stored.get(field) for field in _MCP_DESTINATION_FIELDS
+    )
 
 
 def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     """Swap masks in a posted ``mcp.json`` for the stored values.
 
-    Raises ``UnresolvedMaskError`` naming each mask with no stored value
-    behind it (a renamed server, or a key added as the mask), so the save is
-    refused instead of persisting ``********`` as a credential.
+    Raises ``UnresolvedMaskError`` naming each mask that cannot be restored,
+    so the save is refused instead of persisting ``********`` as a
+    credential, or sending a stored one somewhere new. That covers a mask
+    with no stored value behind it (a renamed server, or a key added as the
+    mask) and a server whose ``url``, ``command`` or ``args`` changed in the
+    same save.
     """
     result = copy.deepcopy(posted)
     stored_servers = _mcp_servers(stored)
     unresolved = []
+    moved = []
     for name, server in _mcp_servers(result).items():
         if not isinstance(server, dict):
             continue
+        stored_server = stored_servers.get(name)
+        if not isinstance(stored_server, dict):
+            stored_server = {}
+        same_destination = _same_mcp_destination(server, stored_server)
         for field in _MCP_CREDENTIAL_FIELDS:
             values = server.get(field)
             if not isinstance(values, dict):
                 continue
-            stored_values = (stored_servers.get(name) or {}).get(field)
+            stored_values = stored_server.get(field)
             for key, value in values.items():
                 if value != SECRET_MASK:
                     continue
-                if isinstance(stored_values, dict) and isinstance(
+                if not same_destination and stored_server:
+                    unresolved.append(f"{name}.{field}.{key}")
+                    if name not in moved:
+                        moved.append(name)
+                elif isinstance(stored_values, dict) and isinstance(
                     stored_values.get(key), str
                 ):
                     values[key] = stored_values[key]
                 else:
                     unresolved.append(f"{name}.{field}.{key}")
     if unresolved:
-        raise UnresolvedMaskError(unresolved)
+        raise UnresolvedMaskError(unresolved, moved)
     return result

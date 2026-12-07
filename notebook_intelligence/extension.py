@@ -1553,14 +1553,20 @@ class MCPConfigFileHandler(APIHandler):
         except UnresolvedMaskError as exc:
             # A masked value with nothing saved behind it: refused, not saved.
             trans = i18n.request_bundle(self)
-            self.set_status(400)
-            self.finish(json.dumps({
-                "status": "error",
-                "message": trans.__(
+            if exc.moved:
+                # The server now points somewhere else; its masks would carry
+                # the stored credential to the new destination.
+                message = trans.__(
+                    "Enter the masked values again: the URL or command of %1 changed.",
+                    ", ".join(exc.moved),
+                )
+            else:
+                message = trans.__(
                     "These MCP values are masked and have no saved value to keep: %1. Enter the real value.",
                     ", ".join(exc.names),
-                ),
-            }))
+                )
+            self.set_status(400)
+            self.finish(json.dumps({"status": "error", "message": message}))
             return
         except ValueError as exc:
             # Policy rejection: surface as HTTP 400 so the Settings UI
