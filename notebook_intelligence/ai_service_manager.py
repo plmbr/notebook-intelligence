@@ -170,7 +170,7 @@ class AIServiceManager(Host):
 
     def initialize(self):
         self.chat_participants = {}
-        self._claude_code_chat_participant = ClaudeCodeChatParticipant(self)
+        self._claude_code_chat_participant = ClaudeCodeChatParticipant(self, autoconnect=False)
         # Created lazily the first time ACP mode is active so the ACP SDK
         # import stays off the startup path (#378).
         self._acp_chat_participant = None
@@ -194,6 +194,7 @@ class AIServiceManager(Host):
 
         self.update_models_from_config()
         self.initialize_extensions()
+        self._claude_code_chat_participant.start()
 
     def update_models_from_config(self):
         using_github_copilot_service = self.nbi_config.using_github_copilot_service

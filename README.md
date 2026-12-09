@@ -254,6 +254,7 @@ Most settings panel toggles can be locked by org administrators. Two shapes:
 | `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`      | "Remember conversation history"                                                                                                                                                                                                                                                                                                          |
 | `NBI_CLAUDE_CODE_TOOLS_POLICY`                 | "Claude Code tools"                                                                                                                                                                                                                                                                                                                      |
 | `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`           | "Jupyter UI tools"                                                                                                                                                                                                                                                                                                                       |
+| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`    | Registered NBI extension toolsets in Claude mode (admin-only; `on` / `off` only, default `off`; no UI toggle or automatic approval)                                                                                                                                                                                                      |
 | `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`        | Setting source: User                                                                                                                                                                                                                                                                                                                     |
 | `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`     | Setting source: Project                                                                                                                                                                                                                                                                                                                  |
 | `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`         | "Remember my GitHub Copilot access token"                                                                                                                                                                                                                                                                                                |
@@ -281,6 +282,15 @@ c.NotebookIntelligence.claude_jupyter_ui_tools_policy = "force-off"
 ```
 
 Per-user preferences (default on for the cell-output features) live in `config.json` as `enable_explain_error`, `enable_output_followup`, `enable_output_toolbar`.
+
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` is a provision-only policy: it accepts
+only `on` and `off` and defaults to `off`. With `on`, NBI
+wraps toolsets registered by extensions in an in-process SDK MCP server named
+`nbi_extensions` after extensions finish loading. Extension-specific enable
+flags still apply. No user setting or UI control is added, and tools use the
+existing Claude permission flow. The generated MCP server is not written to
+the user's MCP settings file. Restart JupyterLab after changing extension
+enable flags or the policy; runtime extension hot reload is not supported.
 
 **List-shaped denylists** (LLM providers, built-in tools, coding-agent launcher tiles) use traitlets rather than `*_POLICY` env vars. See [`docs/admin-guide.md`](docs/admin-guide.md#restricting-features-for-managed-deployments) for the `disabled_providers`, `disabled_tools`, and `disabled_coding_agent_launchers` recipes.
 

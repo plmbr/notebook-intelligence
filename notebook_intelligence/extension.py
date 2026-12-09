@@ -404,6 +404,14 @@ def _resolve_policy_with_env(env_var_name: str, traitlet_value: str) -> str:
     )
 
 
+def _resolve_claude_extension_tools_policy(env_var_name: str, traitlet_value: str) -> str:
+    """Read an admin-only on/off gate using the shared internal policy format."""
+    value = os.environ.get(env_var_name, "").strip() or traitlet_value
+    if value not in ("on", "off"):
+        raise ValueError(f"Invalid {env_var_name}={value!r}: must be one of on, off")
+    return POLICY_FORCE_ON if value == "on" else POLICY_FORCE_OFF
+
+
 _TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
 _FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 _BOOL_ENV_VOCAB = "true, false, 1, 0, yes, no, on, off"
@@ -556,6 +564,11 @@ FEATURE_POLICY_SPEC = (
         "claude_jupyter_ui_tools_policy",
     ),
     (
+        "claude_jupyter_extension_tools",
+        "NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY",
+        "claude_jupyter_extension_tools_policy",
+    ),
+    (
         "claude_setting_source_user",
         "NBI_CLAUDE_SETTING_SOURCE_USER_POLICY",
         "claude_setting_source_user_policy",
@@ -606,12 +619,13 @@ FEATURE_POLICY_NAMES = tuple(name for name, _, _ in FEATURE_POLICY_SPEC)
 
 # Fallback used when a policies dict hasn't been populated (handler classes
 # before _setup_handlers, direct construction in tests). Everything defaults
-# to user-choice except bypass, the experimental ACP mode, and ACP full
-# access, which must fail closed.
+# to user-choice except bypass, the experimental ACP mode, ACP full
+# access, and Claude extension tools, which must fail closed.
 FEATURE_POLICY_DEFAULTS = {name: POLICY_USER_CHOICE for name in FEATURE_POLICY_NAMES}
 FEATURE_POLICY_DEFAULTS["claude_bypass_permissions"] = POLICY_FORCE_OFF
 FEATURE_POLICY_DEFAULTS["acp_mode"] = POLICY_FORCE_OFF
 FEATURE_POLICY_DEFAULTS["acp_full_access"] = POLICY_FORCE_OFF
+FEATURE_POLICY_DEFAULTS["claude_jupyter_extension_tools"] = POLICY_FORCE_OFF
 
 # ``(setting_lock_name, env_var)`` pairs for the value-presence-locks. The
 # claude_api_key entry maps to ANTHROPIC_API_KEY (the SDK's native convention)
@@ -667,6 +681,8 @@ def _build_feature_policies_response(policies: dict, nbi_config) -> dict:
         ),
         "claude_code_tools": CLAUDE_CODE_TOOLS_ID in tools,
         "claude_jupyter_ui_tools": JUPYTER_UI_TOOLS_ID in tools,
+        # Admin-only provision gate, with no user preference or UI toggle.
+        "claude_jupyter_extension_tools": False,
         "claude_setting_source_user": "user" in sources,
         "claude_setting_source_project": "project" in sources,
         "store_github_access_token": bool(nbi_config.store_github_access_token),
@@ -4434,6 +4450,18 @@ class NotebookIntelligence(ExtensionApp):
         config=True,
     )
 
+    claude_jupyter_extension_tools_policy = TraitletEnum(
+        ["on", "off"],
+        default_value="off",
+        help="""
+        Provide registered NBI extension toolsets to Claude via SDK MCP.
+        Accepts on or off only (default off); no per-user setting.
+        Overridden by NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY.
+        This does not grant automatic tool approval.
+        """,
+        config=True,
+    )
+
     claude_setting_source_user_policy = TraitletEnum(
         list(VALID_POLICIES),
         default_value=POLICY_USER_CHOICE,
@@ -4735,7 +4763,10 @@ class NotebookIntelligence(ExtensionApp):
         # =force-on actually starts Claude mode rather than waiting for the
         # first capabilities GET).
         feature_policies = {
-            name: _resolve_policy_with_env(env_var, getattr(self, attr))
+            name: (
+                _resolve_claude_extension_tools_policy
+                if name == "claude_jupyter_extension_tools" else _resolve_policy_with_env
+            )(env_var, getattr(self, attr))
             for name, env_var, attr in FEATURE_POLICY_SPEC
         }
         string_overrides = {

@@ -145,6 +145,10 @@ The full surface, in one table.
 
 The `NBI_*_POLICY` variables are `NBI_EXPLAIN_ERROR_POLICY`, `NBI_OUTPUT_FOLLOWUP_POLICY`, `NBI_OUTPUT_TOOLBAR_POLICY`, `NBI_CLAUDE_MODE_POLICY`, `NBI_ACP_MODE_POLICY`, `NBI_ACP_FULL_ACCESS_POLICY`, `NBI_PERF_DIAGNOSTICS_POLICY`, `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`, `NBI_CLAUDE_CODE_TOOLS_POLICY`, `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`, `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`, `NBI_SKILLS_MANAGEMENT_POLICY`, `NBI_CLAUDE_MCP_MANAGEMENT_POLICY`, `NBI_CLAUDE_PLUGINS_MANAGEMENT_POLICY`, `NBI_CLAUDE_BYPASS_PERMISSIONS_POLICY`, `NBI_TERMINAL_DRAG_DROP_POLICY`, `NBI_REFRESH_OPEN_FILES_ON_DISK_CHANGE_POLICY`, and `NBI_CHATBOOK_POLICY`. Each has a matching traitlet named without the `NBI_` prefix in lower case (`claude_mode_policy`). See [README → Admin policies](../README.md#admin-policies) for the control each one locks, and [README → Performance diagnostics](../README.md#performance-diagnostics) for `NBI_PERF_DIAGNOSTICS_POLICY`.
 
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` is an admin-only provision gate
+accepting `on` / `off`, default `off`. See
+[Providing NBI extension tools to Claude mode](#providing-nbi-extension-tools-to-claude-mode).
+
 Configure traitlets in `jupyter_server_config.py`:
 
 ```python
@@ -391,6 +395,35 @@ c.NotebookIntelligence.allow_enabling_providers_with_env = True
 ```bash
 NBI_ENABLED_PROVIDERS=github-copilot,ollama
 ```
+
+### Providing NBI extension tools to Claude mode
+
+Set `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY=on` to expose toolsets
+registered through `register_toolset()` to NBI's Claude chat mode. The default
+is `off`; only `on` and `off` are accepted (`user-choice` is rejected).
+The matching traitlet is
+`c.NotebookIntelligence.claude_jupyter_extension_tools_policy`.
+
+Extensions must also be enabled using their own flags, for example
+`SQL_EXPLORER_NBI_ENABLED=true` or `AIRFLOW_EXPLORER_NBI_ENABLED=true`.
+Restart the JupyterLab server after changing these settings. NBI builds an
+in-process SDK MCP server named `nbi_extensions` after extension registration;
+it does not write the generated server to user MCP configuration files.
+
+This policy provides tools only. It adds no Settings panel control and does
+not add tools to `allowed_tools` or change Claude's existing permission flow.
+The existing "Jupyter UI tools" toggle controls the separate built-in `nbi`
+server and does not control extension toolsets.
+
+All registered extension toolsets are offered together; Agent-mode tool
+selection does not filter them in Claude mode. They use Claude's standard
+approval prompt, with stable MCP aliases shown as tool names. Extension-specific
+`pre_invoke` confirmation text and auto-approval preferences are not mapped.
+If the existing Bypass Permissions mode is permitted and selected, extension
+tools are automatically allowed too.
+
+The integration requires `claude-agent-sdk>=0.2.176`, the verified minimum for
+schema handling, argument validation, and MCP error-result propagation.
 
 ### Disabling built-in tools
 
