@@ -14,6 +14,8 @@ from notebook_intelligence.feature_flags import (
     CHAT_MODEL_OVERRIDES,
     CLAUDE_SETTINGS_OVERRIDES,
     INLINE_COMPLETION_MODEL_OVERRIDES,
+    POLICY_FORCE_OFF,
+    POLICY_FORCE_ON,
     PERF_DIAGNOSTICS_OVERRIDES,
     apply_acp_policies,
     apply_bool_value_lock,
@@ -67,6 +69,12 @@ class NBIConfig:
     @property
     def server_root_dir(self):
         return self.options.get('server_root_dir', '')
+
+    @property
+    def claude_extension_tools_enabled(self) -> bool:
+        return self._feature_policies.get(
+            "claude_jupyter_extension_tools", POLICY_FORCE_OFF
+        ) == POLICY_FORCE_ON
 
     def load(self):
         if os.path.exists(self.env_config_file):
