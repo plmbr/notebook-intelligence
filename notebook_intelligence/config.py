@@ -191,7 +191,10 @@ class NBIConfig:
                 if key == "inline_completion_model" and value in ("none", "inherit"):
                     continue
                 if value and value not in managed:
-                    resolved[key] = ""
+                    # An API pin can name the target of a managed picker alias.
+                    resolved[key] = next(
+                        (alias for alias, target in managed.items() if target == value), ""
+                    )
         return resolved
 
     @property

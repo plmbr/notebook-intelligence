@@ -103,6 +103,41 @@ def test_managed_models_override_cached_api_and_saved_choices(managed_file, mock
     assert mock_nbi_config.get("claude_settings")["chat_model"] == "old"
 
 
+def test_managed_aliases_keep_picker_ids_and_use_api_defaults(managed_file):
+    from notebook_intelligence import claude
+
+    aliases = ["sonnet", "haiku", "opus"]
+    managed_file.write_text(json.dumps({"availableModels": aliases}))
+    assert [m["id"] for m in claude.get_claude_models()] == aliases
+    with patch.object(claude, "_create_anthropic_client"):
+        assert claude.ClaudeChatModel("sonnet").id == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeCodeInlineCompletionModel("haiku").id == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        assert claude.ClaudeChatModel("opus").id == "claude-opus-5-5"
+
+
+def test_managed_api_pins_preserve_cross_tier_selections(managed_file, mock_nbi_config):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({
+        "availableModels": ["sonnet", "haiku"],
+        "env": {"ANTHROPIC_DEFAULT_HAIKU_MODEL": "enterprise-haiku"},
+    }))
+    mock_nbi_config.set_feature_policies({}, {
+        "claude_chat_model": "sonnet",
+        "claude_inline_chat_model": "enterprise-haiku",
+        "claude_inline_completion_model": claude.CLAUDE_DEFAULT_CHAT_MODEL,
+    })
+    settings = mock_nbi_config.claude_settings
+    assert settings["chat_model"] == "sonnet"
+    assert settings["inline_chat_model"] == "haiku"
+    assert settings["inline_completion_model"] == "sonnet"
+    with patch.object(claude, "_create_anthropic_client"):
+        assert claude.ClaudeChatModel(settings["inline_chat_model"]).id == "enterprise-haiku"
+        assert claude.ClaudeChatModel("enterprise-haiku").id == "enterprise-haiku"
+        sonnet = claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeCodeInlineCompletionModel(sonnet).id == sonnet
+
+
 def test_empty_managed_list_blocks_named_models_and_api_discovery(managed_file):
     from notebook_intelligence import claude
 

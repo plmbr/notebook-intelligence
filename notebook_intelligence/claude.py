@@ -85,6 +85,13 @@ CLAUDE_CODE_ICON_URL = f"data:image/svg+xml;base64,{base64.b64encode(CLAUDE_CODE
 # for a surface that fires on every pause in typing.
 CLAUDE_DEFAULT_CHAT_MODEL = "claude-sonnet-5"
 CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL = "claude-haiku-4-5"
+_CLAUDE_API_DEFAULTS = {
+    "sonnet": CLAUDE_DEFAULT_CHAT_MODEL,
+    "haiku": CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL,
+    "opus": "claude-opus-5-5",
+}
+
+
 def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
     """Parse an int env var defensively and clamp it to a sane range.
 
@@ -545,10 +552,11 @@ def managed_claude_models() -> dict[str, str] | None:
         if not isinstance(model, str) or not model.strip():
             continue
         model = model.strip()
-        target = None
-        if model in ("sonnet", "opus", "haiku") and isinstance(env, dict):
+        models[model] = _CLAUDE_API_DEFAULTS.get(model, model)
+        if model in _CLAUDE_API_DEFAULTS and isinstance(env, dict):
             target = env.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
-        models[model] = target.strip() if isinstance(target, str) and target.strip() else model
+            if isinstance(target, str) and target.strip():
+                models[model] = target.strip()
     return models
 
 
@@ -948,6 +956,8 @@ def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None,
             raise ValueError("No managed Claude models available for direct API calls")
         if selected in managed:
             return managed[selected]
+        if selected in managed.values():
+            return selected
         alias = tier_prefix.removeprefix("claude-")
         for model, target in managed.items():
             if model == alias or model.startswith(tier_prefix):
