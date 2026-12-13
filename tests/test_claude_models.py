@@ -1,5 +1,6 @@
 """Tests for Claude model fetching and caching in notebook_intelligence.claude."""
 
+import json
 from unittest.mock import ANY, Mock, patch, MagicMock
 
 import pytest
@@ -70,6 +71,58 @@ class TestGetContextWindow:
     def test_falls_back_on_exception(self, mock_get_model_info):
         from notebook_intelligence.claude import _get_context_window
         assert _get_context_window("unknown-model") == 200000
+
+
+@pytest.fixture
+def managed_file(monkeypatch, tmp_path):
+    path = tmp_path / "managed-settings.json"
+    monkeypatch.setattr("notebook_intelligence.claude._MANAGED_SETTINGS_PATHS", (str(path),))
+    return path
+
+
+def test_managed_models_override_cached_api_and_saved_choices(managed_file, mock_nbi_config):
+    from notebook_intelligence import claude
+
+    claude._claude_models_cache.append({"id": "old"})
+    managed_file.write_text(json.dumps({
+        "availableModels": ["custom", "sonnet"],
+        "env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "enterprise-sonnet"},
+    }))
+    mock_nbi_config.set("claude_settings", {
+        "chat_model": "old", "inline_chat_model": "sonnet", "inline_completion_model": "old",
+    })
+    with patch.object(claude, "_create_anthropic_client") as client:
+        assert [m["id"] for m in claude.fetch_claude_models()] == ["custom", "sonnet"]
+        assert claude.get_claude_models() == claude.fetch_claude_models()
+        client.assert_not_called()
+        assert claude.ClaudeChatModel("sonnet").id == "enterprise-sonnet"
+        assert claude.ClaudeCodeInlineCompletionModel("").id == "custom"
+    settings = mock_nbi_config.claude_settings
+    assert settings["chat_model"] == settings["inline_completion_model"] == ""
+    assert settings["inline_chat_model"] == "sonnet"
+    assert mock_nbi_config.get("claude_settings")["chat_model"] == "old"
+
+
+def test_empty_managed_list_blocks_named_models_and_api_discovery(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": []}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        assert claude.fetch_claude_models() == []
+        with pytest.raises(ValueError):
+            claude.ClaudeChatModel("old")
+        client.assert_not_called()
+
+
+def test_permissions_only_uses_api(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"permissions": {"defaultMode": "plan"}}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        client.return_value.models.list.return_value.data = []
+        claude.fetch_claude_models()
+        client.return_value.models.list.assert_called_once()
+    assert claude.claude_managed_default_permission_mode() == "plan"
 
 
 class TestFetchClaudeModels:

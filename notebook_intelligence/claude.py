@@ -508,29 +508,48 @@ _MANAGED_SETTINGS_PATHS = (
 )
 
 
-def _claude_managed_permissions() -> Optional[dict]:
-    """Best-effort read of the ``permissions`` block of Claude Code's
-    enterprise managed settings.
-
-    Returns ``None`` when no managed-settings file exists. A file that
-    exists but cannot be parsed returns a block that disables bypass:
-    an admin clearly tried to manage this machine, so the safe reading
-    of a corrupt file is the most restrictive one.
-    """
+def _claude_managed_settings() -> dict:
     for path in _MANAGED_SETTINGS_PATHS:
         if not os.path.isfile(path):
             continue
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            permissions = data.get("permissions") if isinstance(data, dict) else None
-            return permissions if isinstance(permissions, dict) else {}
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            return data
         except Exception as exc:
             log.warning(
                 f"Could not read Claude managed settings at {path}; treating bypass as disabled: {exc}"
             )
-            return {"disableBypassPermissionsMode": True}
-    return None
+            return {"permissions": {"disableBypassPermissionsMode": True}, "availableModels": []}
+    return {}
+
+
+def _claude_managed_permissions() -> dict:
+    permissions = _claude_managed_settings().get("permissions")
+    return permissions if isinstance(permissions, dict) else {}
+
+
+def managed_claude_models() -> dict[str, str] | None:
+    """Map picker IDs to direct API IDs. Only an absent list allows API discovery."""
+    settings = _claude_managed_settings()
+    if "availableModels" not in settings:
+        return None
+    ids = settings["availableModels"]
+    env = settings.get("env", {})
+    models = {}
+    if not isinstance(ids, list):
+        return {}
+    for model in ids:
+        if not isinstance(model, str) or not model.strip():
+            continue
+        model = model.strip()
+        target = None
+        if model in ("sonnet", "opus", "haiku") and isinstance(env, dict):
+            target = env.get(f"ANTHROPIC_DEFAULT_{model.upper()}_MODEL")
+        models[model] = target.strip() if isinstance(target, str) and target.strip() else model
+    return models
 
 
 def claude_bypass_disabled_by_managed_settings() -> bool:
@@ -882,7 +901,10 @@ _claude_models_cache_endpoint: Optional[tuple] = None
 _claude_models_fetch_lock = threading.Lock()
 
 def get_claude_models() -> list[dict]:
-    """Return the cached list of available Claude models."""
+    """Managed choices take precedence even when an API catalog is cached."""
+    managed = managed_claude_models()
+    if managed is not None:
+        return [model_info_from_id(model) for model in managed]
     return _claude_models_cache
 
 
@@ -904,7 +926,8 @@ def _model_version_key(model_id: str) -> tuple:
     return ([int(part) for part in re.findall(r"\d+", model_id)], model_id)
 
 
-def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None, base_url: str = None) -> str:
+def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None, base_url: str = None,
+                          *, selected: str = "") -> str:
     """Pick a default model id, validated against the fetched model list.
 
     The ``CLAUDE_DEFAULT_*`` constants name current first-party aliases,
@@ -919,7 +942,21 @@ def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None,
     trigger a background refresh so later resolutions converge on this
     endpoint's catalog.
     """
-    models = get_claude_models()
+    managed = managed_claude_models()
+    if managed is not None:
+        if not managed:
+            raise ValueError("No managed Claude models available for direct API calls")
+        if selected in managed:
+            return managed[selected]
+        alias = tier_prefix.removeprefix("claude-")
+        for model, target in managed.items():
+            if model == alias or model.startswith(tier_prefix):
+                return target
+        return next(iter(managed.values()))
+    if selected:
+        return selected
+
+    models = _claude_models_cache
     endpoint_matches = _claude_models_cache_endpoint == _endpoint_identity(api_key, base_url)
     if not models or not endpoint_matches:
         if not endpoint_matches and _claude_models_cache_endpoint is not None:
@@ -1223,6 +1260,9 @@ def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]
     missing or wrong and every call would otherwise hit the SDK's
     timeout in parallel.
     """
+    managed = managed_claude_models()
+    if managed is not None:
+        return [model_info_from_id(model) for model in managed]
     if not _claude_models_fetch_lock.acquire(blocking=False):
         return _claude_models_cache
     try:
@@ -1255,11 +1295,13 @@ def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]
     finally:
         _claude_models_fetch_lock.release()
 
+
 class ClaudeChatModel(ChatModel):
     def __init__(self, model_id: str, api_key: str = None, base_url: str = None):
         super().__init__(provider=None)
-        if model_id == "":
-            model_id = resolve_default_model(CLAUDE_DEFAULT_CHAT_MODEL, "claude-sonnet", api_key, base_url)
+        model_id = resolve_default_model(
+            CLAUDE_DEFAULT_CHAT_MODEL, "claude-sonnet", api_key, base_url, selected=model_id
+        )
 
         model_info = model_info_from_id(model_id)
         self._model_id = model_id
@@ -1359,8 +1401,9 @@ class ClaudeChatModel(ChatModel):
 class ClaudeCodeInlineCompletionModel(InlineCompletionModel):
     def __init__(self, model_id: str, api_key: str = None, base_url: str = None):
         super().__init__(provider=None)
-        if model_id == "":
-            model_id = resolve_default_model(CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL, "claude-haiku", api_key, base_url)
+        model_id = resolve_default_model(
+            CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL, "claude-haiku", api_key, base_url, selected=model_id
+        )
 
         model_info = model_info_from_id(model_id)
         self._model_id = model_id
