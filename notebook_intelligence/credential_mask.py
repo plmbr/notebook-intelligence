@@ -119,14 +119,21 @@ def restore_masked_api_key(
     ``stored`` without a key yields an empty one: a mask with nothing behind it
     must not be saved as though it were the key. So does a post that names a
     different ``base_url`` than ``stored_destination`` (``stored`` unless given):
-    the key was stored for the old address. Pass the stored settings with an
-    environment override applied when the response showed that address.
+    the key was stored for the old address. That holds when the post leaves the
+    key out too, so call this on the post as it arrived, before it is merged
+    onto the stored settings. Pass the stored settings with an environment
+    override applied when the response showed that address.
     """
-    if not isinstance(posted, dict) or not isinstance(posted.get("api_key"), str):
+    if not isinstance(posted, dict):
         return posted
-    stored_key = stored.get("api_key", "") if isinstance(stored, dict) else ""
     reference = stored if stored_destination is None else stored_destination
-    if _destination_moved(posted, reference):
+    moved = _destination_moved(posted, reference)
+    if not isinstance(posted.get("api_key"), str):
+        # A post that names a new address and leaves the key out would keep
+        # the stored one when it is merged onto the stored settings.
+        return {**posted, "api_key": ""} if moved else posted
+    stored_key = stored.get("api_key", "") if isinstance(stored, dict) else ""
+    if moved:
         stored_key = ""
     resolved = resolve_posted_secret(posted["api_key"], stored_key)
     if resolved == posted["api_key"]:
@@ -232,5 +239,14 @@ def restore_masked_model_properties(
                 if resolved != prop["value"]:
                     prop = {**prop, "value": resolved}
         properties.append(prop)
+    if moved:
+        # The live provider is only updated for the ids a post names, so a
+        # secret the post leaves out would reach the new address from memory.
+        posted_ids = {p.get("id") for p in properties if isinstance(p, dict)}
+        known_ids = set(live_values) | set(stored_values)
+        for prop_id in sorted(
+            (secret_ids | ALWAYS_SECRET_PROPERTY_IDS) & known_ids - posted_ids
+        ):
+            properties.append({"id": prop_id, "value": ""})
     return {**posted, "properties": properties}
 

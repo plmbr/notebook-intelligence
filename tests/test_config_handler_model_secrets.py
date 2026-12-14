@@ -188,6 +188,38 @@ class TestOpeningSettings:
         assert _disk_value(config, "inline_completion_model") == "sk-inline"
 
 
+class TestBaseUrlWithoutAKey:
+    def _live_key(self, manager, model_type, model_id):
+        return {
+            p.id: p.value
+            for p in manager.get_model_properties(model_type, OPENAI, model_id)
+        }["api_key"]
+
+    def test_a_new_address_without_a_key_clears_the_live_key(self, config, stored_key):
+        """The live provider is only updated for the ids a post names, so a
+        post that moves the address and leaves the key out would send the old
+        key to the new host."""
+        assert self._live_key(stored_key, "chat", OPENAI_CHAT) == "sk-real"
+
+        _post(
+            config,
+            stored_key,
+            {"chat_model": _entry(OPENAI, OPENAI_CHAT, base_url="https://new.example")},
+        )
+
+        assert self._live_key(stored_key, "chat", OPENAI_CHAT) == ""
+        assert _disk_value(config, "chat_model") == ""
+
+    def test_the_same_address_without_a_key_keeps_the_live_key(self, config, stored_key):
+        _post(
+            config,
+            stored_key,
+            {"chat_model": _entry(OPENAI, OPENAI_CHAT, base_url="")},
+        )
+
+        assert self._live_key(stored_key, "chat", OPENAI_CHAT) == "sk-real"
+
+
 class TestSwitchingProvider:
     def test_switching_away_and_back_keeps_the_key(self, config, stored_key):
         _post(
