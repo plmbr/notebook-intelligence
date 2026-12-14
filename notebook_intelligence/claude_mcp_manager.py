@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Iterable, Literal, Optional
 
 from notebook_intelligence.credential_mask import (
-    credential_parts,
     mask_mcp_server_credentials,
+    mcp_secret_values,
 )
 
 from notebook_intelligence._claude_cli import (
@@ -289,11 +289,7 @@ class ClaudeMCPManager:
 
         # env and header values can only travel as flags, so the CLI's error
         # text, which the handlers forward to the browser, is scrubbed of them.
-        secret_args = [
-            part
-            for value in [*(env or {}).values(), *(headers or {}).values()]
-            for part in credential_parts(value)
-        ]
+        secret_args = mcp_secret_values(env, headers)
         async with self._write_lock:
             await self._run_cli(tail, secret_args=secret_args)
         srv = self.get_server(name, scope)

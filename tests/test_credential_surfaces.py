@@ -550,6 +550,57 @@ class TestCliErrorScrubbing:
         assert "ghp-local-secret-1" not in message
         assert "invalid header" in message
 
+    def _add(self, manager, **kwargs):
+        return asyncio.run(
+            manager.add_server(
+                name="srv",
+                scope="user",
+                transport="http",
+                command_or_url="https://mcp.example",
+                **kwargs,
+            )
+        )
+
+    def test_a_non_string_value_is_a_cli_error_not_a_crash(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._manager(tmp_path, monkeypatch, b"error: could not add")
+        with pytest.raises(ValueError, match="could not add"):
+            self._add(manager, env={"PORT": 8080}, headers={"X-Retries": 3})
+
+    def test_a_short_secret_is_scrubbed(self, tmp_path, monkeypatch):
+        manager = self._manager(
+            tmp_path, monkeypatch, b"rejected 'Authorization: Bearer abc123' (abc123)"
+        )
+        with pytest.raises(ValueError) as caught:
+            self._add(manager, headers={"Authorization": "Bearer abc123"})
+        assert "abc123" not in str(caught.value)
+        assert "rejected" in str(caught.value)
+
+    def test_the_longer_secret_goes_first(self, tmp_path, monkeypatch):
+        manager = self._manager(tmp_path, monkeypatch, b"bad token pw1234567")
+        with pytest.raises(ValueError) as caught:
+            self._add(manager, env={"API_KEY": "pw1234567", "DB_PASSWORD": "pw12"})
+        assert "pw1234567" not in str(caught.value)
+        assert "4567" not in str(caught.value)
+
+    def test_values_that_are_not_credentials_stay_readable(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._manager(
+            tmp_path,
+            monkeypatch,
+            b"error: NODE_ENV=production with application/json failed",
+        )
+        with pytest.raises(ValueError) as caught:
+            self._add(
+                manager,
+                env={"NODE_ENV": "production"},
+                headers={"Content-Type": "application/json"},
+            )
+        assert "production" in str(caught.value)
+        assert "application/json" in str(caught.value)
+
 
 class TestClaudeStreamErrorScrubbing:
     def test_inline_stream_error_marker_is_scrubbed(self, monkeypatch):
@@ -614,3 +665,15 @@ class TestClaudeChatErrorScrubbing:
         messages = self._stream(participant)
         assert any("Error" in m for m in messages)
         assert "proxy-master-key-0042" not in " ".join(messages)
+
+    def test_the_log_does_not_keep_the_raw_error(self, caplog):
+        from tests.test_claude_client import _make_participant
+
+        participant = _make_participant()
+        participant._client.query.side_effect = RuntimeError(
+            "401 Received API Key = proxy-master-key-0042"
+        )
+        with caplog.at_level("ERROR"):
+            self._stream(participant)
+        assert "Error while handling Claude chat request" in caplog.text
+        assert "proxy-master-key-0042" not in caplog.text

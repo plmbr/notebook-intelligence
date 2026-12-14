@@ -13,6 +13,7 @@ from pathlib import Path
 from queue import Queue
 import threading
 import time
+import traceback
 import inspect
 from collections.abc import Mapping
 from typing import Any, Optional, TYPE_CHECKING
@@ -2915,7 +2916,12 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
             if isinstance(result, str) and result:
                 response.stream(MarkdownData(trans.__("**Claude agent error:** %1", redact_env_secrets(result))))
         except Exception as e:
-            log.error(f"Error while handling Claude chat request: {redact_env_secrets(str(e))}", exc_info=True)
+            # The traceback ends with the raw `str(e)`, so it is scrubbed too
+            # rather than attached with `exc_info`.
+            log.error(
+                "Error while handling Claude chat request: %s",
+                redact_env_secrets(traceback.format_exc()),
+            )
             try:
                 response.stream(MarkdownData(trans.__("**Error:** %1", redact_env_secrets(str(e)))))
             except Exception as stream_err:

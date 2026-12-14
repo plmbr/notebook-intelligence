@@ -98,6 +98,9 @@ def claude_cli_argv(tail: list[str]) -> list[str]:
         )
     return [cli, *tail]
 
+# Shortest explicit secret still scrubbed from CLI error text.
+_SECRET_ARG_MIN_LEN = 4
+
 
 async def run_claude_cli(
     tail: list[str],
@@ -169,10 +172,17 @@ def _scrub_error_text(
 ) -> str:
     """Scrub CLI error text of every credential this module knows about:
     injected env values, secret argv values, then the shared redactor (process
-    env, stored credentials, known token prefixes)."""
+    env and known token prefixes)."""
     out = _scrub_env_overrides(text, env_overrides)
     if secret_args:
-        out = _replace_values(out, secret_args)
+        # These are values the caller marked as credentials, so the floor is
+        # low enough for a short one such as the `abc123` of `Bearer abc123`.
+        # The longest goes first so a short one cannot cut a long one in two.
+        out = _replace_values(
+            out,
+            sorted(set(secret_args), key=len, reverse=True),
+            min_len=_SECRET_ARG_MIN_LEN,
+        )
     return redact_env_secrets(out)
 
 

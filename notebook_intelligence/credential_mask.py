@@ -554,10 +554,25 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     return result
 
 
-def credential_parts(value: str) -> list:
-    """The value, plus the token of a ``Bearer abc`` style header value."""
+def credential_parts(value: Any) -> list:
+    """The value as text, plus the token of a ``Bearer abc`` style value."""
+    value = str(value)
     parts = [value]
     scheme, _, token = value.partition(" ")
     if token and scheme.isalpha():
         parts.append(token.strip())
     return parts
+
+
+def mcp_secret_values(*maps: Any) -> list:
+    """Every credential value in ``env`` and ``headers`` maps, for scrubbing
+    text that may echo them. Only entries that look like credentials count, so
+    ``production`` and ``application/json`` stay readable in an error."""
+    return [
+        part
+        for values in maps
+        if isinstance(values, dict)
+        for key, value in values.items()
+        if _is_credential(key, value)
+        for part in credential_parts(value)
+    ]
