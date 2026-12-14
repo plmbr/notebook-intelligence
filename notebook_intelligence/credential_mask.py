@@ -365,25 +365,32 @@ def mask_mcp_config(config: Any) -> Any:
     return result
 
 
-def _mask_edit(key: Any, value: Any) -> Optional[str]:
+def _mask_edit(key: Any, value: Any, stored_value: Any = None) -> Optional[str]:
     """How a posted ``env`` or ``headers`` value relates to the mask.
 
     ``"keep"`` means the mask, or a run of nothing but asterisks (part of the
     mask deleted): the stored value is wanted. ``"typed"`` means text pasted or
     typed beside the mask (``********ghp_new``): the text is the new value.
     ``None`` means a plain value. The editor is a text editor, so an edit can
-    leave part of the mask behind, and the mask only stands for a value on a
-    credential-named key; elsewhere only the exact mask is read as one.
+    leave part of the mask behind. The mask only stands for a value that was
+    masked, which ``stored_value`` (what is stored at this key) tells: a
+    credential-named key, or a value such as a URL with a password. Without a
+    stored value there was no mask to edit, so a new password that starts or
+    ends with an asterisk is saved as typed. The exact mask is always read as
+    one.
     """
     if not isinstance(value, str) or not value:
         return None
     if value == SECRET_MASK:
         return "keep"
-    if not _is_secret_name(key):
+    masked = _is_secret_name(key) or (
+        isinstance(stored_value, str) and _is_credential(key, stored_value)
+    )
+    if not masked:
         return None
     if set(value) == {"*"}:
         return "keep"
-    if _typed_beside_mask(value) is not None:
+    if isinstance(stored_value, str) and _typed_beside_mask(value) is not None:
         return "typed"
     return None
 
@@ -404,20 +411,28 @@ def _typed_beside_mask(value: str) -> Optional[str]:
     return None
 
 
-def has_masked_mcp_values(config: Any) -> bool:
+def _stored_entry(stored_servers: dict, name: Any, field: str, key: Any) -> Any:
+    server = stored_servers.get(name)
+    values = server.get(field) if isinstance(server, dict) else None
+    return values.get(key) if isinstance(values, dict) else None
+
+
+def has_masked_mcp_values(config: Any, stored: Any) -> bool:
     """Whether a posted ``mcp.json`` carries any mask, or edit of one, to
-    resolve."""
+    resolve against the ``stored`` one."""
+    stored_servers = _mcp_servers(stored)
     return any(
         isinstance(server, dict)
         and any(
             isinstance(server.get(field), dict)
             and any(
-                _mask_edit(key, value) is not None
+                _mask_edit(key, value, _stored_entry(stored_servers, name, field, key))
+                is not None
                 for key, value in server[field].items()
             )
             for field in _MCP_CREDENTIAL_FIELDS
         )
-        for server in _mcp_servers(config).values()
+        for name, server in _mcp_servers(config).items()
     )
 
 
@@ -462,8 +477,14 @@ def _destination_env(server: dict, masked_keys: Iterable[str]) -> dict:
 
 def _same_mcp_destination(posted: dict, stored: dict) -> bool:
     env = posted.get("env")
+    stored_env = stored.get("env")
+    stored_env = stored_env if isinstance(stored_env, dict) else {}
     masked_keys = (
-        [key for key, value in env.items() if _mask_edit(key, value) is not None]
+        [
+            key
+            for key, value in env.items()
+            if _mask_edit(key, value, stored_env.get(key)) is not None
+        ]
         if isinstance(env, dict)
         else []
     )
@@ -487,8 +508,9 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
 
     A mask edited in the text editor is read like the Settings keys are: a
     run of asterisks left of it keeps the stored value, and text typed beside
-    or into the mask replaces it (``********abc`` is saved as ``abc``). The
-    editor has no script to catch the edit as it happens, so the server does.
+    or into the mask replaces it (``********abc`` is saved as ``abc``), where
+    a value is stored at that key for the mask to have stood for. The editor
+    has no script to catch the edit as it happens, so the server does.
     """
     result = copy.deepcopy(posted)
     stored_servers = _mcp_servers(stored)
@@ -507,7 +529,11 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
                 continue
             stored_values = stored_server.get(field)
             for key, value in values.items():
-                edit = _mask_edit(key, value)
+                edit = _mask_edit(
+                    key,
+                    value,
+                    stored_values.get(key) if isinstance(stored_values, dict) else None,
+                )
                 if edit is None:
                     continue
                 if edit == "typed":
