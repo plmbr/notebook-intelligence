@@ -739,6 +739,13 @@ def credential_parts(value: Any) -> list:
     return parts
 
 
+def _mcp_env_entry_is_secret(key: Any, value: Any) -> bool:
+    """Whether an MCP ``env`` or ``headers`` entry should be treated as secret."""
+    return _is_credential(key, value) or (
+        isinstance(value, str) and _has_authorization_scheme(value)
+    )
+
+
 def mcp_secret_values(*maps: Any) -> list:
     """Every credential value in ``env`` and ``headers`` maps, for scrubbing
     text that may echo them. An entry counts when its name or value looks like
@@ -750,8 +757,7 @@ def mcp_secret_values(*maps: Any) -> list:
         for values in maps
         if isinstance(values, dict)
         for key, value in values.items()
-        if _is_credential(key, value)
-        or (isinstance(value, str) and _has_authorization_scheme(value))
+        if _mcp_env_entry_is_secret(key, value)
         for part in credential_parts(value)
     ]
 
@@ -903,9 +909,6 @@ def collect_stored_secrets(
                 values = server.get(field)
                 if isinstance(values, dict):
                     for key, value in values.items():
-                        if _is_credential(key, value) or (
-                            isinstance(value, str)
-                            and bool(_AUTH_SCHEME_VALUE.match(value))
-                        ):
+                        if _mcp_env_entry_is_secret(key, value):
                             add(value)
     return found
