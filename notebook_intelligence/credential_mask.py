@@ -278,8 +278,8 @@ _MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@")
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 # Where a server's credentials are sent. A mask stands for a stored value only
-# while these, and the server's non-credential ``env`` entries, are unchanged:
-# restoring it onto a new URL or command, or a new host or proxy in the
+# while these, and the server's ``env`` entries that name an address, are
+# unchanged: restoring it onto a new URL or command, or a new host or proxy in the
 # environment, would hand the stored credential to a different destination.
 _MCP_DESTINATION_FIELDS = ("url", "command", "args")
 
@@ -405,7 +405,7 @@ class UnresolvedMaskError(ValueError):
     """A posted mask cannot be restored. ``names`` lists each as
     ``server.field.key`` so the handler can word the message in the user's
     language. ``moved`` lists the servers whose ``url``, ``command``, ``args``
-    or non-credential ``env`` changed, whose masks are refused so the stored
+    or address-bearing ``env`` entries changed, whose masks are refused so the stored
     credential does not follow the edit to a new destination."""
 
     def __init__(self, names: list, moved: Any = ()):
@@ -416,24 +416,42 @@ class UnresolvedMaskError(ValueError):
         self.moved = list(moved)
 
 
-def _plain_env(server: dict) -> dict:
-    """The ``env`` entries that are not credentials. They are shown and edited
-    in clear text, and a stdio server often takes its host or proxy from one
-    (``GITHUB_HOST``, ``*_BASE_URL``, ``HTTPS_PROXY``)."""
+def _address_like(value: Any) -> bool:
+    """Whether a value carries an address: a URL, or a login before a host."""
+    return isinstance(value, str) and ("://" in value or "@" in value)
+
+
+def _destination_env(server: dict, masked_keys: Iterable[str]) -> dict:
+    """The ``env`` entries that say where a server connects: everything except
+    the entries posted as a mask (or an edit of one) and the credentials that
+    are plain tokens. A stdio server often takes its host or proxy from one
+    (``GITHUB_HOST``, ``*_BASE_URL``, ``HTTPS_PROXY``). A credential-named
+    entry whose value is an address counts as well (``AUTH_SERVER=https://h``,
+    or a proxy carrying a login), and a token swapped for another does not."""
     env = server.get("env")
     if not isinstance(env, dict):
         return {}
+    masked_keys = set(masked_keys)
     return {
         key: value
         for key, value in env.items()
-        if not _is_credential(key, value) and _mask_edit(key, value) is None
+        if key not in masked_keys
+        and (not _is_credential(key, value) or _address_like(value))
     }
 
 
 def _same_mcp_destination(posted: dict, stored: dict) -> bool:
+    env = posted.get("env")
+    masked_keys = (
+        [key for key, value in env.items() if _mask_edit(key, value) is not None]
+        if isinstance(env, dict)
+        else []
+    )
     return all(
         posted.get(field) == stored.get(field) for field in _MCP_DESTINATION_FIELDS
-    ) and _plain_env(posted) == _plain_env(stored)
+    ) and _destination_env(posted, masked_keys) == _destination_env(
+        stored, masked_keys
+    )
 
 
 def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
@@ -443,8 +461,9 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     so the save is refused instead of persisting ``********`` as a
     credential, or sending a stored one somewhere new. That covers a mask
     with no stored value behind it (a renamed server, or a key added as the
-    mask) and a server whose ``url``, ``command``, ``args`` or non-credential
-    ``env`` entries changed in the same save.
+    mask) and a server whose ``url``, ``command``, ``args`` or address-bearing
+    ``env`` entries changed in the same save, an entry that holds an address
+    included.
 
     A mask edited in the text editor is read like the Settings keys are: a
     run of asterisks left of it keeps the stored value, and text typed beside
