@@ -257,7 +257,8 @@ def restore_masked_model_properties(
 # MCP server entries carry credentials in two maps: stdio ``env`` and remote
 # ``headers``. A name is split into words (on ``_``, ``-`` and camelCase) and
 # read as a credential when one of them is a credential word (``X-Api-Key``,
-# ``MY_KEY``, ``GITHUB_PAT``), so ``KEYBOARD_LAYOUT`` and ``GIT_AUTHOR_NAME``
+# ``MY_KEY``, ``GITHUB_PAT``) or ends in a credential stem (``PGPASSWORD``,
+# ``NGROK_AUTHTOKEN``), so ``KEYBOARD_LAYOUT`` and ``GIT_AUTHOR_NAME``
 # are not. A name that ends in a word for a place or a label holds a location,
 # not the credential (``TOKEN_FILE``, ``AUTH_URL``), and a few names are known
 # to hold a file path. A value carrying a password in its URL is a credential
@@ -270,12 +271,16 @@ _MCP_SECRET_WORDS = frozenset(
         "CREDENTIAL", "CREDENTIALS", "BEARER", "COOKIE", "JWT", "DSN", "PAT",
     }
 )
+# Words that end in one of these are credentials too (``NGROK_AUTHTOKEN``).
+# Only the stems that no ordinary word ends in: ``KEY`` and ``PASS`` would take
+# ``MONKEY`` and ``BYPASS``.
+_MCP_SECRET_STEMS = ("PASSWORD", "PASSWD", "PASSPHRASE", "TOKEN", "SECRET", "APIKEY")
 _MCP_SECRET_WORD_PAIRS = frozenset({("CONNECTION", "STRING")})
 _MCP_LOCATION_WORDS = frozenset(
     {"PATH", "FILE", "DIR", "DIRECTORY", "URL", "URI", "ENDPOINT", "HOST", "NAME"}
 )
 _MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
-_URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@")
+_URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@")
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 # Where a server's credentials are sent. A mask stands for a stored value only
 # while these, and the server's ``env`` entries that name an address, are
@@ -289,14 +294,25 @@ def _name_words(name: Any) -> list:
     return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.upper()) if word]
 
 
+def _is_secret_word(word: str) -> bool:
+    """A credential word, or a longer one that ends in a credential stem, which
+    is how many tools run the words together (``PGPASSWORD``, ``AUTHTOKEN``)."""
+    return word in _MCP_SECRET_WORDS or any(
+        word.endswith(stem) for stem in _MCP_SECRET_STEMS
+    )
+
+
 def _is_secret_name(name: Any) -> bool:
     words = _name_words(name)
     if not words or "_".join(words) in _MCP_PATH_VALUED_NAMES:
         return False
     if words[-1] in _MCP_LOCATION_WORDS:
         return False
-    return any(word in _MCP_SECRET_WORDS for word in words) or any(
-        pair in _MCP_SECRET_WORD_PAIRS for pair in zip(words, words[1:])
+    return (
+        any(_is_secret_word(word) for word in words)
+        or any(pair in _MCP_SECRET_WORD_PAIRS for pair in zip(words, words[1:]))
+        # ``PWD`` alone is the working directory; ``MYSQL_PWD`` is a password.
+        or (len(words) > 1 and "PWD" in words)
     )
 
 
