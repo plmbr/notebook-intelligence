@@ -260,9 +260,10 @@ def restore_masked_model_properties(
 # ``MY_KEY``, ``GITHUB_PAT``) or ends in a credential stem (``PGPASSWORD``,
 # ``NGROK_AUTHTOKEN``), so ``KEYBOARD_LAYOUT`` and ``GIT_AUTHOR_NAME``
 # are not. A name that ends in a word for a place or a label holds a location,
-# not the credential (``TOKEN_FILE``, ``AUTH_URL``), and a few names are known
-# to hold a file path. A value carrying a password in its URL is a credential
-# whatever its name (``DATABASE_URL``).
+# not the credential (``TOKEN_FILE``, ``AUTH_URL``, ``SSH_AUTH_SOCK``,
+# ``TOKEN_TYPE``), and a few names are known to hold a file path. A value
+# carrying a password in its URL is a credential whatever its name
+# (``DATABASE_URL``).
 _MCP_SECRET_WORDS = frozenset(
     {
         "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD",
@@ -277,7 +278,10 @@ _MCP_SECRET_WORDS = frozenset(
 _MCP_SECRET_STEMS = ("PASSWORD", "PASSWD", "PASSPHRASE", "TOKEN", "SECRET", "APIKEY")
 _MCP_SECRET_WORD_PAIRS = frozenset({("CONNECTION", "STRING")})
 _MCP_LOCATION_WORDS = frozenset(
-    {"PATH", "FILE", "DIR", "DIRECTORY", "URL", "URI", "ENDPOINT", "HOST", "NAME"}
+    {
+        "PATH", "FILE", "DIR", "DIRECTORY", "URL", "URI", "ENDPOINT", "HOST",
+        "NAME", "SOCK", "SOCKET", "TYPE",
+    }
 )
 _MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@")
