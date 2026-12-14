@@ -1551,8 +1551,9 @@ class MCPConfigFileHandler(APIHandler):
             # blocks PATH / LD_PRELOAD / etc. bypasses.
             allowlist = ai_service_manager.get_mcp_stdio_command_allowlist()
             # Same source as the GET above, so a mask maps to what was shown.
-            if has_masked_mcp_values(data):
-                data = restore_masked_mcp_config(data, ai_service_manager.nbi_config.mcp)
+            stored_mcp = ai_service_manager.nbi_config.mcp
+            if has_masked_mcp_values(data, stored_mcp):
+                data = restore_masked_mcp_config(data, stored_mcp)
             servers = data.get("mcpServers") if isinstance(data, dict) else None
             if isinstance(servers, dict):
                 for name, server in servers.items():

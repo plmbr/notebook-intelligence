@@ -292,14 +292,14 @@ class TestMcpEditorMask:
     )
     def test_text_typed_beside_the_mask_replaces_it(self, edited, saved):
         posted = self._posted_token(edited)
-        assert has_masked_mcp_values(posted)
+        assert has_masked_mcp_values(posted, MCP)
         restored = restore_masked_mcp_config(posted, MCP)
         assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == saved
 
     @pytest.mark.parametrize("edited", ["*", "****", SECRET_MASK[:-1], "*" * 12])
     def test_part_of_the_mask_left_behind_keeps_the_stored_value(self, edited):
         posted = self._posted_token(edited)
-        assert has_masked_mcp_values(posted)
+        assert has_masked_mcp_values(posted, MCP)
         restored = restore_masked_mcp_config(posted, MCP)
         assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-local-secret-1"
 
@@ -317,17 +317,66 @@ class TestMcpEditorMask:
         restored = restore_masked_mcp_config(posted, MCP)
         assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-new-9"
 
+    @pytest.mark.parametrize("password", ["hunter2*", "*hunter2", "**hunter2**"])
+    def test_a_new_password_with_asterisks_is_saved_as_typed(self, password):
+        # Nothing is stored at this key, so there was no mask to edit.
+        posted = copy.deepcopy(MCP)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = password
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["DB_PASSWORD"] == password
+
+    def test_a_new_password_for_a_server_that_is_not_stored_is_saved_as_typed(self):
+        posted = {"mcpServers": {"fresh": {"command": "uvx", "env": {"DB_PASSWORD": "hunter2*"}}}}
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["fresh"]["env"]["DB_PASSWORD"] == "hunter2*"
+
+    DB = {
+        "mcpServers": {
+            "db": {
+                "command": "uvx",
+                "env": {"DATABASE_URL": "postgres://app:pw-secret-1@db.example/main"},
+            }
+        }
+    }
+
+    def _posted_db_url(self, value):
+        posted = mask_mcp_config(self.DB)
+        posted["mcpServers"]["db"]["env"]["DATABASE_URL"] = value
+        return posted
+
+    @pytest.mark.parametrize("edited", ["*******", "*", "*" * 12])
+    def test_part_of_a_masked_url_password_keeps_the_stored_value(self, edited):
+        posted = self._posted_db_url(edited)
+        assert has_masked_mcp_values(posted, self.DB)
+        restored = restore_masked_mcp_config(posted, self.DB)
+        assert restored == self.DB
+
+    def test_text_typed_beside_a_masked_url_password_replaces_it(self):
+        posted = self._posted_db_url(f"{SECRET_MASK}postgres://app:new-1@db.example/main")
+        assert has_masked_mcp_values(posted, self.DB)
+        restored = restore_masked_mcp_config(posted, self.DB)
+        assert restored["mcpServers"]["db"]["env"]["DATABASE_URL"] == (
+            "postgres://app:new-1@db.example/main"
+        )
+
+    def test_asterisks_beside_a_plain_stored_value_are_not_a_mask(self):
+        posted = copy.deepcopy(MCP)
+        posted["mcpServers"]["local"]["env"]["LOG_LEVEL"] = "***"
+        assert not has_masked_mcp_values(posted, MCP)
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["LOG_LEVEL"] == "***"
+
     def test_asterisks_in_a_plain_value_are_not_a_mask(self):
         posted = copy.deepcopy(MCP)
         posted["mcpServers"]["local"]["env"]["LOG_FILTER"] = "***"
-        assert not has_masked_mcp_values(posted)
+        assert not has_masked_mcp_values(posted, MCP)
         restored = restore_masked_mcp_config(posted, MCP)
         assert restored["mcpServers"]["local"]["env"]["LOG_FILTER"] == "***"
 
     def test_a_plain_value_is_not_a_mask(self):
         posted = copy.deepcopy(MCP)
         posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = "ghp-plain-1"
-        assert not has_masked_mcp_values(posted)
+        assert not has_masked_mcp_values(posted, MCP)
 
     def test_non_server_documents_pass_through(self):
         assert mask_mcp_config({}) == {}
