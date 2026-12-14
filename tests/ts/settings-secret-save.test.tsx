@@ -202,6 +202,80 @@ describe('General tab key edits', () => {
   });
 });
 
+describe('Claude and ACP key edits', () => {
+  const unlocked = { locked: false, value: '' };
+
+  function setAgentCapabilities() {
+    NBIAPI.config.capabilities = {
+      nbi_user_config_dir: '/home/user/.jupyter/nbi',
+      llm_providers: [],
+      chat_models: [],
+      inline_completion_models: [],
+      claude_settings: {
+        enabled: true,
+        api_key: SECRET_MASK,
+        base_url: '',
+        chat_model: '',
+        inline_completion_model: '',
+        tools: [],
+        setting_sources: []
+      },
+      acp_settings: {
+        enabled: true,
+        api_key: SECRET_MASK,
+        base_url: '',
+        agent: 'codex'
+      },
+      feature_policies: new Proxy(
+        {},
+        { get: () => ({ enabled: true, locked: false }) }
+      ),
+      setting_locks: new Proxy({}, { get: () => unlocked })
+    };
+  }
+
+  it.each([
+    ['claude', 'chat-model-id-input', 'claude_settings'],
+    ['acp', 'acp-api-key-input', 'acp_settings']
+  ])(
+    'the %s key is posted when its field loses focus, not while typing',
+    async (tabId, inputName, settingsKey) => {
+      setAgentCapabilities();
+      const setConfig = jest
+        .spyOn(NBIAPI, 'setConfig')
+        .mockResolvedValue(undefined);
+      const tab = SETTINGS_TABS.find(candidate => candidate.id === tabId)!;
+      let container!: HTMLElement;
+      await act(async () => {
+        ({ container } = render(
+          tab.render({
+            onSave: () => undefined,
+            onEditMCPConfigClicked: () => undefined
+          } as any)
+        ));
+      });
+      const input = container.querySelector(
+        `input[name="${inputName}"][type="password"]`
+      ) as HTMLInputElement;
+      setConfig.mockClear();
+
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'sk-new' } });
+      });
+      expect(setConfig).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.blur(input);
+      });
+      const keys = setConfig.mock.calls.map(
+        ([config]) => config[settingsKey].api_key
+      );
+      expect(keys).toEqual(['sk-new']);
+      setConfig.mockRestore();
+    }
+  );
+});
+
 describe('General tab model change', () => {
   const EXT = 'ext-provider';
 
@@ -385,6 +459,16 @@ describe('ModelPropertyField key edits', () => {
     fireEvent.blur(input);
 
     expect(input.value).toBe(SECRET_MASK);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('does not save on the Enter that confirms an IME composition', () => {
+    const onChange = jest.fn();
+    const input = renderKey(onChange);
+
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+
     expect(onChange).not.toHaveBeenCalled();
   });
 

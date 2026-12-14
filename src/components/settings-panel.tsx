@@ -159,7 +159,7 @@ function selectMask(event: React.FocusEvent<HTMLInputElement>): void {
  * The panel saves through its parents' effects, which an unmounting field
  * cannot trigger.
  */
-export function SecretInput(
+function SecretInput(
   props: Omit<
     React.InputHTMLAttributes<HTMLInputElement>,
     'value' | 'onChange' | 'type'
@@ -209,7 +209,7 @@ export function SecretInput(
         onBlur?.(event);
       }}
       onKeyDown={event => {
-        if (event.key === 'Enter') {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
           commit();
         } else if (event.key === 'Escape' && edited.current) {
           edited.current = false;
