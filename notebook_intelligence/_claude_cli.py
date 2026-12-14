@@ -20,6 +20,7 @@ import os
 from typing import Iterable, Optional
 
 from notebook_intelligence.util import (
+    _EXPLICIT_SECRET_MIN_LEN,
     _replace_values,
     redact_env_secrets,
     resolve_claude_cli_path,
@@ -97,10 +98,6 @@ def claude_cli_argv(tail: list[str]) -> list[str]:
             "Claude Code CLI not found on PATH (set NBI_CLAUDE_CLI_PATH or install `claude`)"
         )
     return [cli, *tail]
-
-
-# Shortest explicit secret still scrubbed from CLI error text.
-_SECRET_ARG_MIN_LEN = 4
 
 
 async def run_claude_cli(
@@ -182,7 +179,7 @@ def _scrub_error_text(
         out = _replace_values(
             out,
             sorted(set(secret_args), key=len, reverse=True),
-            min_len=_SECRET_ARG_MIN_LEN,
+            min_len=_EXPLICIT_SECRET_MIN_LEN,
         )
     return redact_env_secrets(out)
 

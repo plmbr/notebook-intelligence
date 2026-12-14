@@ -554,17 +554,18 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     return result
 
 
+_AUTH_SCHEME_VALUE = re.compile(r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE)
+
+
 def credential_parts(value: Any) -> list:
-    """The value as text, plus the token of a ``Bearer abc`` style value."""
+    """The value as text, plus the token of a ``Bearer abc`` style value. Only
+    an authorization scheme is split off, so a passphrase such as
+    ``correct horse`` is one value and ``horse`` stays readable."""
     value = str(value)
     parts = [value]
-    scheme, _, token = value.partition(" ")
-    if token and scheme.isalpha():
-        parts.append(token.strip())
+    if _AUTH_SCHEME_VALUE.match(value):
+        parts.append(value.split(None, 1)[1].strip())
     return parts
-
-
-_AUTH_SCHEME_VALUE = re.compile(r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE)
 
 
 def mcp_secret_values(*maps: Any) -> list:
@@ -582,3 +583,39 @@ def mcp_secret_values(*maps: Any) -> list:
         or (isinstance(value, str) and _AUTH_SCHEME_VALUE.match(value))
         for part in credential_parts(value)
     ]
+
+
+_URL_PASSWORD = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:(?P<password>[^/\s@]+)@"
+)
+
+
+def url_passwords(*values: Any) -> list:
+    """The passwords in any ``scheme://user:password@host`` URL inside the given
+    strings, wherever they sit (``--dsn=postgres://u:pw@db`` included), for
+    scrubbing text that may echo them. The login is the only part treated as a
+    secret, so the host stays readable in an error."""
+    return [
+        match.group("password")
+        for value in values
+        if isinstance(value, str)
+        for match in _URL_PASSWORD.finditer(value)
+    ]
+
+
+def custom_header_secret_values(text: Any) -> list:
+    """The credential values in an ``ANTHROPIC_CUSTOM_HEADERS`` setting, for
+    scrubbing text that a gateway may have echoed them into. The setting holds
+    one ``Name: value`` header per line, so the values of ``x-api-key`` and
+    ``Authorization: Bearer ...`` (and the token after the scheme) count, and
+    ``anthropic-beta: ...`` does not."""
+    if not isinstance(text, str):
+        return []
+    headers = {}
+    # Split on newlines only, as the Anthropic SDK does, so a value is the same
+    # text here as the one it sends.
+    for line in text.split("\n"):
+        name, sep, value = line.partition(":")
+        if sep and name.strip() and value.strip():
+            headers[name.strip()] = value.strip()
+    return mcp_secret_values(headers)

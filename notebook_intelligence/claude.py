@@ -1265,7 +1265,7 @@ def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]
             log.info(f"Fetched {len(models)} Claude models: {[m['id'] + ' (' + m['name'] + ')' for m in models]}")
             return models
         except Exception as e:
-            log.warning(f"Failed to fetch Claude models: {e}")
+            log.warning(f"Failed to fetch Claude models: {redact_env_secrets(str(e))}")
             return _claude_models_cache
     finally:
         _claude_models_fetch_lock.release()
@@ -1912,7 +1912,7 @@ class ClaudeCodeClient():
                         try:
                             server_info = await client.get_server_info()
                         except Exception as e:
-                            log.error(f"Error occurred while getting server info: {str(e)}")
+                            log.error(f"Error occurred while getting server info: {redact_env_secrets(str(e))}")
                             server_info = None
                         finally:
                             _emit(signal, {"id": event_id, "data": server_info})
@@ -1923,7 +1923,7 @@ class ClaudeCodeClient():
                                 # clear response messages
                                 pass
                         except Exception as e:
-                            log.error(f"Error occurred while clearing chat history: {str(e)}")
+                            log.error(f"Error occurred while clearing chat history: {redact_env_secrets(str(e))}")
                         finally:
                             # A new session must not inherit an armed bypass:
                             # realign permission tracking to default and tell the
@@ -1943,7 +1943,7 @@ class ClaudeCodeClient():
                         log.error(f"Unknown event type {event}")
         except Exception as e:
             self._client_thread = None
-            log.error(f"Error occurred while running MCP server thread: {str(e)}")
+            log.error(f"Error occurred while running MCP server thread: {redact_env_secrets(str(e))}")
             self._set_status(ClaudeAgentClientStatus.FailedToConnect)
             self._connect_resolved.set()
 
@@ -2041,7 +2041,7 @@ class ClaudeCodeClient():
                         self._reconnect_required = True
                         self._continue_conversation = True
                     except Exception as e:
-                        log.error(f"Error tearing down Claude subprocess on cancel: {str(e)}")
+                        log.error(f"Error tearing down Claude subprocess on cancel: {redact_env_secrets(str(e))}")
                     if self._reconnect_required:
                         self._mark_as_disconnected()
                     return {
@@ -2087,7 +2087,7 @@ class ClaudeCodeClient():
                             log.debug(f"Heartbeat sent after {int(current_time - start_time)}s")
                         except Exception as e:
                             last_heartbeat = current_time
-                            log.warning(f"Failed to send heartbeat: {e}")
+                            log.warning(f"Failed to send heartbeat: {redact_env_secrets(str(e))}")
                 time.sleep(CLAUDE_AGENT_CLIENT_RESPONSE_WAIT_TIME)
         finally:
             signal.disconnect(_on_client_response)
@@ -2980,7 +2980,7 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
                 options=completion_options,
             )
         except Exception as e:
-            log.error(f"Error while handling chat request!\n{e}")
+            log.error(f"Error while handling chat request!\n{redact_env_secrets(str(e))}")
             trans = i18n.response_bundle(response)
             response.stream(MarkdownData(trans.__("Oops! There was a problem handling chat request. Please try again with a different prompt.")))
             response.finish()

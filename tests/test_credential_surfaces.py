@@ -592,6 +592,72 @@ class TestCliErrorScrubbing:
             self._add(manager, headers={"X-Custom": "Bearer s3cr3tvalue"})
         assert "s3cr3tvalue" not in str(caught.value)
 
+    def test_run_together_names_and_url_passwords_are_scrubbed(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._manager(
+            tmp_path,
+            monkeypatch,
+            b"failed: pgpass-9981 and ngrok-tok-77 at redis://:redispw@cache:6379",
+        )
+        with pytest.raises(ValueError) as caught:
+            self._add(
+                manager,
+                env={
+                    "PGPASSWORD": "pgpass-9981",
+                    "NGROK_AUTHTOKEN": "ngrok-tok-77",
+                    "CACHE_URL": "redis://:redispw@cache:6379",
+                },
+            )
+        message = str(caught.value)
+        assert "pgpass-9981" not in message
+        assert "ngrok-tok-77" not in message
+        assert "redispw" not in message
+
+    def test_a_password_in_the_args_is_scrubbed(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._manager(
+            tmp_path,
+            monkeypatch,
+            b"bad --dsn=postgres://u:dsn-pw-5678@db.example/main",
+        )
+        with pytest.raises(ValueError) as caught:
+            asyncio.run(
+                manager.add_server(
+                    name="srv",
+                    scope="user",
+                    transport="stdio",
+                    command_or_url="npx",
+                    args=[
+                        "server",
+                        "--dsn=postgres://u:dsn-pw-5678@db.example/main",
+                    ],
+                )
+            )
+        message = str(caught.value)
+        assert "dsn-pw-5678" not in message
+        assert "db.example" in message
+
+    def test_a_password_in_the_url_is_scrubbed(self, tmp_path, monkeypatch):
+        manager = self._manager(
+            tmp_path,
+            monkeypatch,
+            b"bad url https://bob:url-pw-1234@mcp.example",
+        )
+        with pytest.raises(ValueError) as caught:
+            asyncio.run(
+                manager.add_server(
+                    name="srv",
+                    scope="user",
+                    transport="http",
+                    command_or_url="https://bob:url-pw-1234@mcp.example",
+                )
+            )
+        message = str(caught.value)
+        assert "url-pw-1234" not in message
+        assert "mcp.example" in message
+
     def test_values_that_are_not_credentials_stay_readable(
         self, tmp_path, monkeypatch
     ):
@@ -700,3 +766,107 @@ class TestClaudeChatErrorScrubbing:
                 claude_mod.warn_inline_completion_model_unavailable_once()
         assert "Could not create the Claude inline completion model" in caplog.text
         assert "proxy-master-key-0042" not in caplog.text
+
+
+class TestRawErrorLogs:
+    """The log is the other place an error is written, so it must not keep the
+    text the browser is spared."""
+
+    KEY = "proxy-master-key-0042"
+
+    @pytest.fixture(autouse=True)
+    def _proxy_key(self, monkeypatch):
+        monkeypatch.setenv("PROXY_API_KEY", self.KEY)
+
+    def test_the_model_list_fetch_does_not_log_the_raw_error(self, monkeypatch, caplog):
+        from notebook_intelligence import claude as claude_mod
+
+        def boom(*args, **kwargs):
+            raise RuntimeError(f"401 Received API Key = {self.KEY}")
+
+        monkeypatch.setattr(claude_mod, "_create_anthropic_client", boom)
+        with caplog.at_level("WARNING"):
+            claude_mod.fetch_claude_models("k", None)
+        assert "Failed to fetch Claude models" in caplog.text
+        assert self.KEY not in caplog.text
+
+    def test_a_failed_agent_connect_does_not_log_the_raw_error(self, caplog):
+        from unittest.mock import AsyncMock
+
+        from tests.test_claude_client import _make_client
+
+        client = _make_client()
+        client._get_client = AsyncMock(
+            side_effect=RuntimeError(f"401 Received API Key = {self.KEY}")
+        )
+        with caplog.at_level("ERROR"):
+            asyncio.run(client._client_thread_func())
+        assert "Error occurred while running MCP server thread" in caplog.text
+        assert self.KEY not in caplog.text
+
+    def test_the_inline_chat_failure_does_not_log_the_raw_error(
+        self, monkeypatch, caplog
+    ):
+        from notebook_intelligence import claude as claude_mod
+        from notebook_intelligence.api import ChatResponse
+        from notebook_intelligence import i18n
+        from tests.test_claude_client import _make_participant
+
+        def boom(*args, **kwargs):
+            raise RuntimeError(f"401 Received API Key = {self.KEY}")
+
+        monkeypatch.setattr(claude_mod, "ClaudeChatModel", boom)
+        response = MagicMock(spec=ChatResponse, trans=i18n.english())
+        with caplog.at_level("ERROR"):
+            asyncio.run(
+                _make_participant().handle_inline_chat_request(MagicMock(), response)
+            )
+        assert "Error while handling chat request" in caplog.text
+        assert self.KEY not in caplog.text
+
+
+class TestCustomHeadersScrubbing:
+    def test_gateway_credentials_in_custom_headers_are_scrubbed(self, monkeypatch):
+        from notebook_intelligence.util import redact_env_secrets
+
+        monkeypatch.setenv(
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "x-api-key: gw-key-1234567\n"
+            "Authorization: Bearer gw-bearer-7654321\n"
+            "anthropic-beta: tools-2026-01-01",
+        )
+        text = (
+            "401 gw-key-1234567 rejected; sent 'Bearer gw-bearer-7654321' "
+            "and then gw-bearer-7654321 alone, with anthropic-beta tools-2026-01-01"
+        )
+        out = redact_env_secrets(text)
+        assert "gw-key-1234567" not in out
+        assert "gw-bearer-7654321" not in out
+        # A header that is not a credential stays readable.
+        assert "tools-2026-01-01" in out
+
+    def test_a_short_header_value_does_not_cut_other_words(self, monkeypatch):
+        from notebook_intelligence.util import redact_env_secrets
+
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "x-api-key: gate")
+        assert redact_env_secrets("the gate to the gateway") == "the gate to the gateway"
+
+    def test_headers_are_split_on_newlines_only_like_the_sdk(self):
+        from notebook_intelligence.credential_mask import custom_header_secret_values
+
+        values = custom_header_secret_values("x-api-key: abc12345\rdef67890\n")
+        assert "abc12345\rdef67890" in values
+
+    def test_a_passphrase_is_one_value(self):
+        from notebook_intelligence.credential_mask import credential_parts
+
+        assert credential_parts("correct horse") == ["correct horse"]
+        assert credential_parts("Bearer abc123") == ["Bearer abc123", "abc123"]
+
+    def test_an_unset_or_malformed_setting_changes_nothing(self, monkeypatch):
+        from notebook_intelligence.util import redact_env_secrets
+
+        monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+        assert redact_env_secrets("plain error") == "plain error"
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "no colon here\n: \nname:")
+        assert redact_env_secrets("plain error") == "plain error"
