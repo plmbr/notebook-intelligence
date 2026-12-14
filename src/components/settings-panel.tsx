@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ReactWidget } from '@jupyterlab/apputils';
+import type { Message } from '@lumino/messaging';
 import { ISignal, Signal } from '@lumino/signaling';
 import { VscTriangleDown, VscTriangleRight, VscWarning } from '../icons';
 import * as path from 'path';
@@ -159,9 +160,9 @@ function selectMask(event: React.FocusEvent<HTMLInputElement>): void {
  * stored key with it (see `DESTINATION_PROPERTY_IDS`). Held back like this, undo (or
  * Escape) returns to the saved value and nothing is posted.
  *
- * The edit is lost if the panel is closed while the field is still focused.
- * The panel saves through its parents' effects, which an unmounting field
- * cannot trigger.
+ * A field cannot hand its edit over once it is being unmounted, since the panel
+ * saves through its parents' effects. `SettingsPanel` therefore takes focus
+ * out of the field before it is hidden or detached (`commitPendingEdit`).
  */
 function DraftInput(
   props: Omit<
@@ -231,6 +232,20 @@ function DraftInput(
       }}
     />
   );
+}
+
+/**
+ * Hand over an edit that is still in a focused field. A field only does that
+ * when it loses focus, so closing the panel with the cursor still in a key
+ * field, from its X, the menu or a shortcut, would drop what was pasted.
+ * Blurring it here runs the same path as clicking elsewhere, while the panel
+ * is still mounted, so the save goes out as usual.
+ */
+export function commitPendingEdit(root: HTMLElement | undefined): void {
+  const active = root?.ownerDocument?.activeElement;
+  if (active instanceof HTMLElement && root?.contains(active)) {
+    active.blur();
+  }
 }
 
 /**
@@ -397,6 +412,17 @@ export class SettingsPanel extends ReactWidget {
   selectTab(tab: string): void {
     this._activeTab = tab;
     this._tabRequested.emit(tab);
+  }
+
+  protected onBeforeHide(msg: Message): void {
+    commitPendingEdit(this.node);
+    super.onBeforeHide(msg);
+  }
+
+  // Before the parent's handler, which unmounts the React tree.
+  protected onBeforeDetach(msg: Message): void {
+    commitPendingEdit(this.node);
+    super.onBeforeDetach(msg);
   }
 
   render(): JSX.Element {

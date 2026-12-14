@@ -12,8 +12,10 @@ jest.mock('../../src/handler', () => ({
 
 import { NBIAPI } from '../../src/api';
 import {
+  commitPendingEdit,
   ModelPropertyField,
-  SETTINGS_TABS
+  SETTINGS_TABS,
+  SettingsPanel
 } from '../../src/components/settings-panel';
 import { SECRET_MASK } from '../../src/secret-mask';
 
@@ -720,5 +722,95 @@ describe('ModelPropertyField key edits', () => {
     expect(input.getAttribute('autocomplete')).toBe('new-password');
     expect(input.getAttribute('data-1p-ignore')).not.toBeNull();
     expect(input.getAttribute('data-lpignore')).toBe('true');
+  });
+});
+
+describe('A key edit when the panel goes away', () => {
+  let setConfig: jest.SpyInstance;
+
+  beforeEach(() => {
+    setCapabilities();
+    setConfig = jest.spyOn(NBIAPI, 'setConfig').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    setConfig.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  // The panel widget around the General tab, with the cursor in the key field
+  // and a key pasted that has not been handed over yet. Lumino is not loaded
+  // in these tests, so the widget's hooks are called as it would call them.
+  async function pastedKey() {
+    const panel = new SettingsPanel({
+      onSave: () => undefined,
+      onEditMCPConfigClicked: () => undefined
+    });
+    document.body.appendChild(panel.node);
+    const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+    await act(async () => {
+      render(general.render({ onSave: () => undefined }), {
+        container: panel.node
+      });
+    });
+    setConfig.mockClear();
+    const input = panel.node.querySelector(
+      'input[type="password"]'
+    ) as HTMLInputElement;
+    await act(async () => {
+      input.focus();
+      fireEvent.change(input, { target: { value: 'sk-pasted' } });
+    });
+    expect(setConfig).not.toHaveBeenCalled();
+    return { panel: panel as any, input };
+  }
+
+  const chatKeys = () =>
+    setConfig.mock.calls.map(
+      ([config]) =>
+        config.chat_model.properties.find((p: any) => p.id === 'api_key').value
+    );
+
+  it('saves the pasted key before the panel is detached', async () => {
+    const { panel } = await pastedKey();
+
+    await act(async () => {
+      panel.onBeforeDetach({ type: 'before-detach' });
+    });
+
+    expect(chatKeys()).toEqual(['sk-pasted']);
+  });
+
+  it('saves the pasted key before the panel is hidden', async () => {
+    const { panel } = await pastedKey();
+
+    await act(async () => {
+      panel.onBeforeHide({ type: 'before-hide' });
+    });
+
+    expect(chatKeys()).toEqual(['sk-pasted']);
+  });
+
+  it('saves nothing on close when the edit was undone', async () => {
+    const { panel, input } = await pastedKey();
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: SECRET_MASK } });
+      panel.onBeforeDetach({ type: 'before-detach' });
+    });
+
+    expect(setConfig).not.toHaveBeenCalled();
+  });
+
+  it('leaves focus outside the panel alone', () => {
+    const outside = document.createElement('input');
+    const root = document.createElement('div');
+    document.body.append(root, outside);
+    outside.focus();
+    const blur = jest.spyOn(outside, 'blur');
+
+    commitPendingEdit(root);
+
+    expect(blur).not.toHaveBeenCalled();
   });
 });
