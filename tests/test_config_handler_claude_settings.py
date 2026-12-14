@@ -101,6 +101,31 @@ def _post(config, body, feature_policies=None, string_overrides=None, manager=No
 
 
 class TestClaudeSettingsPostMergesStoredKeys:
+    def test_managed_panel_echo_preserves_original_choices(self, config, monkeypatch, tmp_path):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr("notebook_intelligence.claude._MANAGED_SETTINGS_PATHS", (str(path),))
+        path.write_text(json.dumps({
+            "availableModels": ["sonnet", "haiku"],
+            "env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "gateway-sonnet"},
+        }))
+        original = {
+            "chat_model": "claude-opus-4-1",
+            "inline_chat_model": "gateway-sonnet",
+            "inline_completion_model": "old",
+        }
+        _store(config, claude_settings=original)
+        panel = {**PANEL_PAYLOAD, **config.claude_settings}
+        assert panel["chat_model"] == panel["inline_completion_model"] == ""
+        assert panel["inline_chat_model"] == "sonnet"
+        stored = _post(config, {"claude_settings": panel})
+        assert {k: stored[k] for k in original} == original
+        panel["inline_completion_model"] = "haiku"
+        stored = _post(config, {"claude_settings": panel})
+        assert stored["inline_completion_model"] == "haiku"
+        path.unlink()
+        assert config.claude_settings["chat_model"] == "claude-opus-4-1"
+        assert config.claude_settings["inline_chat_model"] == "gateway-sonnet"
+
     def test_a_hand_set_key_survives_the_panel_payload(self, config):
         _store(config, claude_settings={
             "enabled": True,
