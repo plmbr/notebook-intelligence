@@ -11,7 +11,7 @@ import logging
 from notebook_intelligence import i18n
 from notebook_intelligence import github_copilot
 from notebook_intelligence import perf
-from notebook_intelligence.api import ButtonData, ChatModel, ChatbookContextProvider, ChatbookMentionProvider, EmbeddingModel, InlineCompletionModel, LLMProvider, ChatParticipant, ChatRequest, ChatResponse, CompletionContext, ContextRequest, Host, CompletionContextProvider, MCPPrompt, MCPServer, MarkdownData, NotebookIntelligenceExtension, RegistrationError, TelemetryEvent, TelemetryListener, Tool, Toolset
+from notebook_intelligence.api import ButtonData, ChatModel, ChatbookContextProvider, ChatbookMentionProvider, EmbeddingModel, InlineCompletionModel, LLMProvider, LLMProviderProperty, ChatParticipant, ChatRequest, ChatResponse, CompletionContext, ContextRequest, Host, CompletionContextProvider, MCPPrompt, MCPServer, MarkdownData, NotebookIntelligenceExtension, RegistrationError, TelemetryEvent, TelemetryListener, Tool, Toolset
 from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.config import NBIConfig
 from notebook_intelligence.github_copilot_chat_participant import GithubCopilotChatParticipant
@@ -24,6 +24,7 @@ from notebook_intelligence.mcp_manager import MCPManager
 from notebook_intelligence.rule_manager import RuleManager
 from notebook_intelligence.skill_manager import SkillManager
 from notebook_intelligence.skill_reconciler import SkillReconciler
+from notebook_intelligence.credential_mask import collect_stored_secrets, secret_property_ids
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, get_jupyter_root_dir
 
 log = logging.getLogger(__name__)
@@ -635,6 +636,55 @@ class AIServiceManager(Host):
 
         return None
     
+    def get_model_properties(
+        self, model_type: str, provider_id: str, model_id: str
+    ) -> list[LLMProviderProperty]:
+        """The live property objects of a chat, inline completion, or embedding
+        model.
+
+        They hold the values loaded from config.json for the selected model and
+        keep the last values of a model that is no longer selected. Empty when
+        the provider or model is unknown.
+        """
+        provider = self.get_llm_provider(provider_id)
+        if provider is None:
+            return []
+        if model_type == "chat":
+            models = provider.chat_models
+        elif model_type == "inline-completion":
+            models = provider.inline_completion_models
+        else:
+            models = provider.embedding_models
+        for model in models:
+            if model.id == model_id:
+                return list(model.properties)
+        return []
+
+    def stored_secret_values_for_redaction(self) -> list:
+        """Credential values in config.json and mcp.json for shell-output scrubbing.
+
+        Stored model entries hold only property ids and values, so provider
+        ``secret`` flags come from the live models this manager already keeps.
+        When a provider or model is not registered yet, only ``api_key`` and
+        other always-secret ids are collected until the live model is known.
+        """
+
+        def secret_ids(model_type: str, model_config: dict) -> frozenset:
+            return secret_property_ids(
+                self.get_model_properties(
+                    model_type,
+                    model_config.get("provider", ""),
+                    model_config.get("model", ""),
+                )
+            )
+
+        nbi = self.nbi_config
+        return collect_stored_secrets(
+            [nbi.user_config, nbi.env_config],
+            [nbi.env_mcp, nbi.user_mcp],
+            secret_ids_for_model=secret_ids,
+        )
+
     @property
     def chat_model_ids(self) -> list[ChatModel]:
         model_ids = []

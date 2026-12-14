@@ -1,0 +1,723 @@
+# Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
+
+"""Keep stored API keys out of the capabilities response.
+
+A key kept in config.json, whether typed in the settings panel or written by
+hand, used to travel to the browser in clear text and fill a plain input. The
+capabilities handler now sends ``SECRET_MASK`` in its place, and the config
+handler maps the mask posted back onto the key it stands for. The panel can
+then re-save its form untouched without overwriting the key it never saw.
+
+The mask stands for the key the server held when it built the response. For a
+model property that is the stored entry when it names the posted model and
+has the property, and otherwise the value the live provider model holds: the
+server keeps a model's values after another model is selected, and the
+settings panel can show them again before anything is stored for that model.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any, Callable, Iterable, Optional
+
+
+SECRET_MASK = "********"
+
+# Property ids treated as credentials even when a provider did not set
+# ``secret``, so an extension that names its key ``api_key`` cannot leak it by
+# omission.
+ALWAYS_SECRET_PROPERTY_IDS = frozenset({"api_key"})
+
+# Property ids that say where a provider sends its key. A mask stands for the
+# key stored for the address the server held when it built the response, so a
+# mask posted with a different address resolves to empty: the stored key never
+# follows an edit to a new host. A typed key is kept as typed.
+DESTINATION_PROPERTY_IDS = frozenset({"base_url"})
+
+
+def _address(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _destination_moved(posted: Any, reference: Any) -> bool:
+    """Whether a posted settings dict names a different address than the
+    reference one. An address the post leaves out is not a change."""
+    if not isinstance(posted, dict):
+        return False
+    reference = reference if isinstance(reference, dict) else {}
+    return any(
+        isinstance(posted.get(prop_id), str)
+        and _address(posted[prop_id]) != _address(reference.get(prop_id))
+        for prop_id in DESTINATION_PROPERTY_IDS
+    )
+
+
+def _is_secret_property(prop: dict, secret_ids: Iterable[str] = ()) -> bool:
+    return (
+        bool(prop.get("secret"))
+        or prop.get("id") in ALWAYS_SECRET_PROPERTY_IDS
+        or prop.get("id") in secret_ids
+    )
+
+
+def secret_property_ids(live_properties: Iterable[Any]) -> frozenset:
+    """Ids of the properties a provider model flags ``secret``.
+
+    ``live_properties`` are the model's ``LLMProviderProperty`` objects. The
+    ids in ``ALWAYS_SECRET_PROPERTY_IDS`` are secret for every provider and are
+    not repeated here.
+    """
+    return frozenset(
+        prop.id for prop in live_properties or () if getattr(prop, "secret", False)
+    )
+
+
+def mask_secret(value: Any) -> Any:
+    """The mask for a non-empty string; anything else unchanged.
+
+    An empty value stays empty so the panel can tell "no key" from "a key".
+    """
+    if isinstance(value, str) and value:
+        return SECRET_MASK
+    return value
+
+
+def resolve_posted_secret(posted: Any, current: Any) -> Any:
+    """What to store for a secret value the panel posted.
+
+    ``current`` is the key the mask stands for. A real key is anything else.
+
+    - The mask, or a run of nothing but asterisks (part of the mask deleted
+      with the selection lost), keeps ``current``. No key is made of asterisks
+      alone, and storing one would replace the key with a placeholder.
+    - Text typed around the mask (``********abc``, the caret placed after the
+      selection was lost) keeps the typed text and drops the mask.
+    - Anything else, including ``""`` to clear the key, is stored as posted.
+    """
+    if not isinstance(posted, str):
+        return posted
+    current = current if isinstance(current, str) else ""
+    if posted and set(posted) == {"*"}:
+        return current
+    if SECRET_MASK in posted:
+        return posted.replace(SECRET_MASK, "", 1)
+    return posted
+
+
+def mask_settings_api_key(settings: Optional[dict]) -> Optional[dict]:
+    """A copy of a Claude or ACP settings dict with its ``api_key`` masked."""
+    if not isinstance(settings, dict) or not settings.get("api_key"):
+        return settings
+    result = dict(settings)
+    result["api_key"] = mask_secret(result["api_key"])
+    return result
+
+
+def restore_masked_api_key(
+    posted: Any, stored: Any, stored_destination: Any = None
+) -> Any:
+    """Swap a posted mask for the stored ``api_key``.
+
+    ``stored`` without a key yields an empty one: a mask with nothing behind it
+    must not be saved as though it were the key. So does a post that names a
+    different ``base_url`` than ``stored_destination`` (``stored`` unless given):
+    the key was stored for the old address. That holds when the post leaves the
+    key out too, so call this on the post as it arrived, before it is merged
+    onto the stored settings. Pass the stored settings with an environment
+    override applied when the response showed that address.
+    """
+    if not isinstance(posted, dict):
+        return posted
+    reference = stored if stored_destination is None else stored_destination
+    moved = _destination_moved(posted, reference)
+    if not isinstance(posted.get("api_key"), str):
+        # A post that names a new address and leaves the key out would keep
+        # the stored one when it is merged onto the stored settings.
+        return {**posted, "api_key": ""} if moved else posted
+    stored_key = stored.get("api_key", "") if isinstance(stored, dict) else ""
+    if moved:
+        stored_key = ""
+    resolved = resolve_posted_secret(posted["api_key"], stored_key)
+    if resolved == posted["api_key"]:
+        return posted
+    return {**posted, "api_key": resolved}
+
+
+def mask_model_properties(models: list[dict]) -> list[dict]:
+    """Copies of the model dicts with each secret property's value masked.
+
+    The ``secret`` flag is set on what is sent, so the panel renders a
+    password field for a property a provider left unflagged.
+    """
+    masked = []
+    for model in models:
+        properties = model.get("properties")
+        if not isinstance(properties, list):
+            masked.append(model)
+            continue
+        masked.append(
+            {
+                **model,
+                "properties": [
+                    {**prop, "value": mask_secret(prop.get("value")), "secret": True}
+                    if _is_secret_property(prop)
+                    else prop
+                    for prop in properties
+                ],
+            }
+        )
+    return masked
+
+
+def mask_model_config(model_config: Any, secret_ids: Iterable[str] = ()) -> Any:
+    """A copy of a stored model entry (``{provider, model, properties:
+    [{id, value}]}``) with secret property values masked.
+
+    The capabilities response carries this entry as well as the model list,
+    and both must mask. The entry holds only ids and values, so the ids a
+    provider flags ``secret`` come from its model (``secret_property_ids``).
+    """
+    properties = model_config.get("properties") if isinstance(model_config, dict) else None
+    if not isinstance(properties, list):
+        return model_config
+    return {
+        **model_config,
+        "properties": [
+            {**prop, "value": mask_secret(prop.get("value"))}
+            if isinstance(prop, dict) and _is_secret_property(prop, secret_ids)
+            else prop
+            for prop in properties
+        ],
+    }
+
+
+def restore_masked_model_properties(
+    posted: Any, stored: Any, live_properties: Iterable[Any] = ()
+) -> Any:
+    """Swap posted property masks for the values they stand for.
+
+    A property's value comes from ``stored`` when that entry names the posted
+    model and has the property, and otherwise from ``live_properties``, the
+    posted model's ``LLMProviderProperty`` objects. A model the config does
+    not name holds a value only in memory, and the entry for the model that is
+    selected can lack a property the panel has not yet sent. A mask with no
+    value behind it becomes empty, and so does one posted with a different
+    ``base_url`` than that source holds.
+    """
+    if not isinstance(posted, dict) or not isinstance(posted.get("properties"), list):
+        return posted
+    live_properties = list(live_properties or ())
+    secret_ids = secret_property_ids(live_properties)
+    live_values = {prop.id: prop.value for prop in live_properties}
+    same_model = (
+        isinstance(stored, dict)
+        and stored.get("provider") == posted.get("provider")
+        and stored.get("model") == posted.get("model")
+    )
+    stored_values = {}
+    if same_model and isinstance(stored.get("properties"), list):
+        stored_values = {
+            prop.get("id"): prop.get("value", "")
+            for prop in stored["properties"]
+            if isinstance(prop, dict)
+        }
+    def source_value(prop_id: Any) -> Any:
+        return stored_values[prop_id] if prop_id in stored_values else live_values.get(prop_id, "")
+
+    moved = any(
+        isinstance(prop, dict)
+        and prop.get("id") in DESTINATION_PROPERTY_IDS
+        and isinstance(prop.get("value"), str)
+        and _address(prop["value"]) != _address(source_value(prop["id"]))
+        for prop in posted["properties"]
+    )
+    properties = []
+    for prop in posted["properties"]:
+        if isinstance(prop, dict) and isinstance(prop.get("value"), str):
+            if _is_secret_property(prop, secret_ids) or prop["value"] == SECRET_MASK:
+                prop_id = prop.get("id")
+                current = "" if moved else source_value(prop_id)
+                resolved = resolve_posted_secret(prop["value"], current)
+                if resolved != prop["value"]:
+                    prop = {**prop, "value": resolved}
+        properties.append(prop)
+    if moved:
+        # The live provider is only updated for the ids a post names, so a
+        # secret the post leaves out would reach the new address from memory.
+        posted_ids = {p.get("id") for p in properties if isinstance(p, dict)}
+        known_ids = set(live_values) | set(stored_values)
+        for prop_id in sorted(
+            (secret_ids | ALWAYS_SECRET_PROPERTY_IDS) & known_ids - posted_ids
+        ):
+            properties.append({"id": prop_id, "value": ""})
+    return {**posted, "properties": properties}
+
+
+# MCP server entries carry credentials in two maps: stdio ``env`` and remote
+# ``headers``. A name is split into words (on ``_``, ``-`` and camelCase) and
+# read as a credential when one of them is a credential word (``X-Api-Key``,
+# ``MY_KEY``, ``GITHUB_PAT``) or ends in a credential stem (``PGPASSWORD``,
+# ``NGROK_AUTHTOKEN``), so ``KEYBOARD_LAYOUT`` and ``GIT_AUTHOR_NAME``
+# are not. A name that ends in a word for a place or a label holds a location,
+# not the credential (``TOKEN_FILE``, ``AUTH_URL``, ``SSH_AUTH_SOCK``,
+# ``TOKEN_TYPE``), and a few names are known to hold a file path. A value
+# carrying a password in its URL is a credential whatever its name
+# (``DATABASE_URL``).
+_MCP_SECRET_WORDS = frozenset(
+    {
+        "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD",
+        "PASSPHRASE", "PASS", "KEY", "APIKEY", "ACCESSKEY", "SECRETKEY",
+        "PRIVATEKEY", "APITOKEN", "AUTH", "AUTHORIZATION", "OAUTH",
+        "CREDENTIAL", "CREDENTIALS", "BEARER", "COOKIE", "JWT", "DSN", "PAT",
+    }
+)
+# Words that end in one of these are credentials too (``NGROK_AUTHTOKEN``).
+# Only the stems that no ordinary word ends in: ``KEY`` and ``PASS`` would take
+# ``MONKEY`` and ``BYPASS``.
+_MCP_SECRET_STEMS = ("PASSWORD", "PASSWD", "PASSPHRASE", "TOKEN", "SECRET", "APIKEY")
+_MCP_SECRET_WORD_PAIRS = frozenset({("CONNECTION", "STRING")})
+_MCP_LOCATION_WORDS = frozenset(
+    {
+        "PATH", "FILE", "DIR", "DIRECTORY", "URL", "URI", "ENDPOINT", "HOST",
+        "NAME", "SOCK", "SOCKET", "TYPE",
+    }
+)
+_MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
+_URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@")
+_MCP_CREDENTIAL_FIELDS = ("env", "headers")
+# Where a server's credentials are sent. A mask stands for a stored value only
+# while these, and the server's ``env`` entries that name an address, are
+# unchanged: restoring it onto a new URL or command, or a new host or proxy in the
+# environment, would hand the stored credential to a different destination.
+_MCP_DESTINATION_FIELDS = ("url", "command", "args")
+
+
+def _name_words(name: Any) -> list:
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name))
+    return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.upper()) if word]
+
+
+def _is_secret_word(word: str) -> bool:
+    """A credential word, or a longer one that ends in a credential stem, which
+    is how many tools run the words together (``PGPASSWORD``, ``AUTHTOKEN``)."""
+    return word in _MCP_SECRET_WORDS or any(
+        word.endswith(stem) for stem in _MCP_SECRET_STEMS
+    )
+
+
+def _is_secret_name(name: Any) -> bool:
+    words = _name_words(name)
+    if not words or "_".join(words) in _MCP_PATH_VALUED_NAMES:
+        return False
+    if words[-1] in _MCP_LOCATION_WORDS:
+        return False
+    return (
+        any(_is_secret_word(word) for word in words)
+        or any(pair in _MCP_SECRET_WORD_PAIRS for pair in zip(words, words[1:]))
+        # ``PWD`` alone is the working directory; ``MYSQL_PWD`` is a password.
+        or (len(words) > 1 and "PWD" in words)
+    )
+
+
+def _is_credential(name: Any, value: Any) -> bool:
+    """Whether the entry holds a credential, by its name or by a URL with a
+    password in its value."""
+    return _is_secret_name(name) or (
+        isinstance(value, str) and bool(_URL_WITH_PASSWORD.match(value))
+    )
+
+
+def _mcp_servers(config: Any) -> dict:
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    return servers if isinstance(servers, dict) else {}
+
+
+def mask_mcp_server_credentials(server: dict) -> dict:
+    """A copy of a Claude MCP server dict with every ``env`` and ``headers``
+    value masked. The panel lists names only, so nothing there needs a value."""
+    result = dict(server)
+    for field in _MCP_CREDENTIAL_FIELDS:
+        values = result.get(field)
+        if isinstance(values, dict):
+            result[field] = {key: mask_secret(value) for key, value in values.items()}
+    return result
+
+
+def mask_mcp_config(config: Any) -> Any:
+    """A copy of an ``mcp.json`` document with credential-named ``env`` and
+    ``headers`` values masked, for the editor that shows the file.
+
+    Only names that look like credentials are masked, so settings such as
+    ``PYTHONPATH`` stay editable. ``args`` and ``url`` are left as they are:
+    a secret inside one cannot be told from the rest of the string.
+    """
+    result = copy.deepcopy(config)
+    for server in _mcp_servers(result).values():
+        if not isinstance(server, dict):
+            continue
+        for field in _MCP_CREDENTIAL_FIELDS:
+            values = server.get(field)
+            if isinstance(values, dict):
+                for key, value in values.items():
+                    if _is_credential(key, value):
+                        values[key] = mask_secret(value)
+    return result
+
+
+def _mask_edit(key: Any, value: Any, stored_value: Any = None) -> Optional[str]:
+    """How a posted ``env`` or ``headers`` value relates to the mask.
+
+    ``"keep"`` means the mask, or a run of nothing but asterisks (part of the
+    mask deleted): the stored value is wanted. ``"typed"`` means text pasted or
+    typed beside the mask (``********ghp_new``): the text is the new value.
+    ``None`` means a plain value. The editor is a text editor, so an edit can
+    leave part of the mask behind. The mask only stands for a value that was
+    masked, which ``stored_value`` (what is stored at this key) tells: a
+    credential-named key, or a value such as a URL with a password. Without a
+    stored value there was no mask to edit, so a new password that starts or
+    ends with an asterisk is saved as typed. The exact mask is always read as
+    one.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if value == SECRET_MASK:
+        return "keep"
+    masked = _is_secret_name(key) or (
+        isinstance(stored_value, str) and _is_credential(key, stored_value)
+    )
+    if not masked:
+        return None
+    if set(value) == {"*"}:
+        return "keep"
+    if isinstance(stored_value, str) and _typed_beside_mask(value) is not None:
+        return "typed"
+    return None
+
+
+def _typed_beside_mask(value: str) -> Optional[str]:
+    """The text left of an edit that typed beside, or into, the mask.
+
+    An edit to the mask is one insertion, deletion or replacement, so what is
+    left of it sits at the ends of the value: ``********abc``, ``abc*****`` or
+    ``***abc*****``. A key that starts or ends with asterisks, typed over the
+    mask, loses them; no provider issues one.
+    """
+    if SECRET_MASK in value:
+        return value.replace(SECRET_MASK, "", 1)
+    text = value.strip("*")
+    if text and 0 < len(value) - len(text) <= len(SECRET_MASK):
+        return text
+    return None
+
+
+def _stored_entry(stored_servers: dict, name: Any, field: str, key: Any) -> Any:
+    server = stored_servers.get(name)
+    values = server.get(field) if isinstance(server, dict) else None
+    return values.get(key) if isinstance(values, dict) else None
+
+
+def has_masked_mcp_values(config: Any, stored: Any) -> bool:
+    """Whether a posted ``mcp.json`` carries any mask, or edit of one, to
+    resolve against the ``stored`` one."""
+    stored_servers = _mcp_servers(stored)
+    return any(
+        isinstance(server, dict)
+        and any(
+            isinstance(server.get(field), dict)
+            and any(
+                _mask_edit(key, value, _stored_entry(stored_servers, name, field, key))
+                is not None
+                for key, value in server[field].items()
+            )
+            for field in _MCP_CREDENTIAL_FIELDS
+        )
+        for name, server in _mcp_servers(config).items()
+    )
+
+
+class UnresolvedMaskError(ValueError):
+    """A posted mask cannot be restored. ``names`` lists each as
+    ``server.field.key`` so the handler can word the message in the user's
+    language. ``moved`` lists the servers whose ``url``, ``command``, ``args``
+    or address-bearing ``env`` entries changed, whose masks are refused so the stored
+    credential does not follow the edit to a new destination."""
+
+    def __init__(self, names: list, moved: Any = ()):
+        super().__init__(
+            "Masked MCP values that cannot be restored: " + ", ".join(names)
+        )
+        self.names = list(names)
+        self.moved = list(moved)
+
+
+def _address_like(value: Any) -> bool:
+    """Whether a value carries an address: a URL, or a login before a host."""
+    return isinstance(value, str) and ("://" in value or "@" in value)
+
+
+def _destination_env(server: dict, masked_keys: Iterable[str]) -> dict:
+    """The ``env`` entries that say where a server connects: everything except
+    the entries posted as a mask (or an edit of one) and the credentials that
+    are plain tokens. A stdio server often takes its host or proxy from one
+    (``GITHUB_HOST``, ``*_BASE_URL``, ``HTTPS_PROXY``). A credential-named
+    entry whose value is an address counts as well (``AUTH_SERVER=https://h``,
+    or a proxy carrying a login), and a token swapped for another does not."""
+    env = server.get("env")
+    if not isinstance(env, dict):
+        return {}
+    masked_keys = set(masked_keys)
+    return {
+        key: value
+        for key, value in env.items()
+        if key not in masked_keys
+        and (not _is_credential(key, value) or _address_like(value))
+    }
+
+
+def _same_mcp_destination(posted: dict, stored: dict) -> bool:
+    env = posted.get("env")
+    stored_env = stored.get("env")
+    stored_env = stored_env if isinstance(stored_env, dict) else {}
+    masked_keys = (
+        [
+            key
+            for key, value in env.items()
+            if _mask_edit(key, value, stored_env.get(key)) is not None
+        ]
+        if isinstance(env, dict)
+        else []
+    )
+    return all(
+        posted.get(field) == stored.get(field) for field in _MCP_DESTINATION_FIELDS
+    ) and _destination_env(posted, masked_keys) == _destination_env(
+        stored, masked_keys
+    )
+
+
+def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
+    """Swap masks in a posted ``mcp.json`` for the stored values.
+
+    Raises ``UnresolvedMaskError`` naming each mask that cannot be restored,
+    so the save is refused instead of persisting ``********`` as a
+    credential, or sending a stored one somewhere new. That covers a mask
+    with no stored value behind it (a renamed server, or a key added as the
+    mask) and a server whose ``url``, ``command``, ``args`` or address-bearing
+    ``env`` entries changed in the same save, an entry that holds an address
+    included.
+
+    A mask edited in the text editor is read like the Settings keys are: a
+    run of asterisks left of it keeps the stored value, and text typed beside
+    or into the mask replaces it (``********abc`` is saved as ``abc``), where
+    a value is stored at that key for the mask to have stood for. The editor
+    has no script to catch the edit as it happens, so the server does.
+    """
+    result = copy.deepcopy(posted)
+    stored_servers = _mcp_servers(stored)
+    unresolved = []
+    moved = []
+    for name, server in _mcp_servers(result).items():
+        if not isinstance(server, dict):
+            continue
+        stored_server = stored_servers.get(name)
+        if not isinstance(stored_server, dict):
+            stored_server = {}
+        same_destination = _same_mcp_destination(server, stored_server)
+        for field in _MCP_CREDENTIAL_FIELDS:
+            values = server.get(field)
+            if not isinstance(values, dict):
+                continue
+            stored_values = stored_server.get(field)
+            for key, value in values.items():
+                edit = _mask_edit(
+                    key,
+                    value,
+                    stored_values.get(key) if isinstance(stored_values, dict) else None,
+                )
+                if edit is None:
+                    continue
+                if edit == "typed":
+                    values[key] = _typed_beside_mask(value)
+                    continue
+                if not same_destination and stored_server:
+                    unresolved.append(f"{name}.{field}.{key}")
+                    if name not in moved:
+                        moved.append(name)
+                elif isinstance(stored_values, dict) and isinstance(
+                    stored_values.get(key), str
+                ):
+                    values[key] = stored_values[key]
+                else:
+                    unresolved.append(f"{name}.{field}.{key}")
+    if unresolved:
+        raise UnresolvedMaskError(unresolved, moved)
+    return result
+
+
+_AUTH_SCHEME_VALUE = re.compile(r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE)
+
+
+def credential_parts(value: Any) -> list:
+    """The value as text, plus the token of a ``Bearer abc`` style value. Only
+    an authorization scheme is split off, so a passphrase such as
+    ``correct horse`` is one value and ``horse`` stays readable."""
+    value = str(value)
+    parts = [value]
+    if _AUTH_SCHEME_VALUE.match(value):
+        parts.append(value.split(None, 1)[1].strip())
+    return parts
+
+
+def _mcp_env_entry_is_secret(key: Any, value: Any) -> bool:
+    """Whether an MCP ``env`` or ``headers`` entry should be treated as secret."""
+    return _is_credential(key, value) or (
+        isinstance(value, str) and bool(_AUTH_SCHEME_VALUE.match(value))
+    )
+
+
+def mcp_secret_values(*maps: Any) -> list:
+    """Every credential value in ``env`` and ``headers`` maps, for scrubbing
+    text that may echo them. An entry counts when its name or value looks like
+    a credential, or when the value is an authorization such as ``Bearer abc``
+    under any name, so ``production`` and ``application/json`` stay readable in
+    an error."""
+    return [
+        part
+        for values in maps
+        if isinstance(values, dict)
+        for key, value in values.items()
+        if _mcp_env_entry_is_secret(key, value)
+        for part in credential_parts(value)
+    ]
+
+
+_URL_PASSWORD = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:(?P<password>[^/\s@]+)@"
+)
+
+
+def url_passwords(*values: Any) -> list:
+    """The passwords in any ``scheme://user:password@host`` URL inside the given
+    strings, wherever they sit (``--dsn=postgres://u:pw@db`` included), for
+    scrubbing text that may echo them. The login is the only part treated as a
+    secret, so the host stays readable in an error."""
+    return [
+        match.group("password")
+        for value in values
+        if isinstance(value, str)
+        for match in _URL_PASSWORD.finditer(value)
+    ]
+
+
+def custom_header_secret_values(text: Any) -> list:
+    """The credential values in an ``ANTHROPIC_CUSTOM_HEADERS`` setting, for
+    scrubbing text that a gateway may have echoed them into. The setting holds
+    one ``Name: value`` header per line, so the values of ``x-api-key`` and
+    ``Authorization: Bearer ...`` (and the token after the scheme) count, and
+    ``anthropic-beta: ...`` does not."""
+    if not isinstance(text, str):
+        return []
+    headers = {}
+    # Split on newlines only, as the Anthropic SDK does, so a value is the same
+    # text here as the one it sends.
+    for line in text.split("\n"):
+        name, sep, value = line.partition(":")
+        if sep and name.strip() and value.strip():
+            headers[name.strip()] = value.strip()
+    return mcp_secret_values(headers)
+
+
+# What the OpenAI-compatible clients document as the "key" for a server that
+# checks none (Ollama, LM Studio, vLLM, llama.cpp). They are not secrets, and
+# redacting them would blank ordinary words wherever shell output mentions
+# them. Compared lower-cased, with ``_`` read as ``-``.
+PLACEHOLDER_API_KEYS = frozenset(
+    {
+        "dummy",
+        "dummy-api-key",
+        "dummy-key",
+        "empty",
+        "fake-key",
+        "lm-studio",
+        "lmstudio",
+        "no-key",
+        "no-key-required",
+        "no-api-key",
+        "none",
+        "not-needed",
+        "not-required",
+        "null",
+        "ollama",
+        "placeholder",
+        "sk-no-key-required",
+    }
+)
+
+
+def is_placeholder_api_key(value: str) -> bool:
+    return value.strip().lower().replace("_", "-") in PLACEHOLDER_API_KEYS
+
+
+_MODEL_CONFIG_KEYS = (
+    ("chat_model", "chat"),
+    ("inline_completion_model", "inline-completion"),
+    ("embedding_model", "embedding"),
+)
+
+
+def collect_stored_secrets(
+    configs: Iterable[Any],
+    mcp: Any,
+    secret_ids_for_model: Optional[Callable[[str, dict], Iterable[str]]] = None,
+) -> list:
+    """Every credential value NBI keeps in its config, for output redaction.
+
+    ``configs`` are config.json layers. ``mcp`` is an mcp.json document, or a
+    list of them: pass the layers separately, since merging them drops the
+    environment file's servers whenever the user's file defines any.
+
+    Stored model entries hold only property ids and values, so ids a provider
+    flags ``secret`` (other than ``api_key``) need ``secret_ids_for_model``:
+    ``(model_type, entry) -> ids``.
+    """
+    found = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and value and value != SECRET_MASK:
+            parts = credential_parts(value)
+            parts.extend(url_passwords(value))
+            # `Bearer not-needed` is as much a placeholder as `not-needed`.
+            if not any(is_placeholder_api_key(part) for part in parts):
+                found.extend(parts)
+
+    for config in configs:
+        if not isinstance(config, dict):
+            continue
+        for key in ("claude_settings", "acp_settings"):
+            settings = config.get(key)
+            if isinstance(settings, dict):
+                add(settings.get("api_key"))
+        for config_key, model_type in _MODEL_CONFIG_KEYS:
+            model = config.get(config_key)
+            if not isinstance(model, dict):
+                continue
+            secret_ids = (
+                secret_ids_for_model(model_type, model)
+                if secret_ids_for_model is not None
+                else ()
+            )
+            properties = model.get("properties")
+            for prop in properties if isinstance(properties, list) else []:
+                if isinstance(prop, dict) and _is_secret_property(prop, secret_ids):
+                    add(prop.get("value"))
+    for document in mcp if isinstance(mcp, (list, tuple)) else [mcp]:
+        for server in _mcp_servers(document).values():
+            if not isinstance(server, dict):
+                continue
+            for field in _MCP_CREDENTIAL_FIELDS:
+                values = server.get(field)
+                if isinstance(values, dict):
+                    for key, value in values.items():
+                        if _mcp_env_entry_is_secret(key, value):
+                            add(value)
+    return found

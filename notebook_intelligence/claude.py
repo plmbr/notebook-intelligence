@@ -13,6 +13,7 @@ from pathlib import Path
 from queue import Queue
 import threading
 import time
+import traceback
 import inspect
 from collections.abc import Mapping
 from typing import Any, Optional, TYPE_CHECKING
@@ -31,7 +32,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, redact_env_secrets, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -43,6 +44,14 @@ if TYPE_CHECKING:
     from anthropic import Anthropic
 
 log = logging.getLogger(__name__)
+
+
+def _scrubbed_traceback() -> str:
+    """The current exception's traceback as text, run through the redactor.
+
+    Its last line is the raw ``str(e)``, which SDK and proxy errors can fill
+    with a credential, so it is logged in place of ``exc_info=True``."""
+    return redact_env_secrets(traceback.format_exc())
 
 
 def _extract_text_from_content(content) -> str:
@@ -1111,7 +1120,10 @@ def warn_inline_completion_model_unavailable_once() -> None:
     if _inline_model_construction_warned:
         return
     _inline_model_construction_warned = True
-    log.warning("Could not create the Claude inline completion model", exc_info=True)
+    log.warning(
+        "Could not create the Claude inline completion model: %s",
+        _scrubbed_traceback(),
+    )
 
 
 _AUTH_SCHEME_WORDS = frozenset({"bearer", "basic", "token"})
@@ -1196,7 +1208,10 @@ def _client_can_authenticate(client: Any) -> bool:
     except TypeError:
         return False
     except Exception:
-        log.debug("Anthropic header validation failed unexpectedly", exc_info=True)
+        log.debug(
+            "Anthropic header validation failed unexpectedly: %s",
+            _scrubbed_traceback(),
+        )
         return True
     # Read the auth headers off the mapping the validator just accepted, not
     # off ``auth_headers``, which covers only the SDK's own two attributes: a
@@ -1250,7 +1265,7 @@ def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]
             log.info(f"Fetched {len(models)} Claude models: {[m['id'] + ' (' + m['name'] + ')' for m in models]}")
             return models
         except Exception as e:
-            log.warning(f"Failed to fetch Claude models: {e}")
+            log.warning(f"Failed to fetch Claude models: {redact_env_secrets(str(e))}")
             return _claude_models_cache
     finally:
         _claude_models_fetch_lock.release()
@@ -1343,14 +1358,17 @@ class ClaudeChatModel(ChatModel):
             # detect the failure and skip writing the partial buffer to the
             # user's cell. Re-raise so the caller logs and runs finish().
             if response is not None:
+                # Scrubbed: the text goes to the browser, and SDK and proxy
+                # errors can echo part of the credential they rejected.
+                error_text = redact_env_secrets(str(e))
                 response.stream({
                     "choices": [{
                         "delta": {
                             "role": "assistant",
-                            "content": f"\n\n[Stream interrupted: {e}]"
+                            "content": f"\n\n[Stream interrupted: {error_text}]"
                         }
                     }],
-                    "nbi_stream_error": str(e)
+                    "nbi_stream_error": error_text
                 })
             raise
 
@@ -1563,7 +1581,7 @@ class ClaudeCodeClient():
             return True
         except Exception as e:
             self._client_thread = None
-            log.error(f"Error occurred while connecting to Claude agent client: {str(e)}")
+            log.error(f"Error occurred while connecting to Claude agent client: {redact_env_secrets(str(e))}")
             self._set_status(ClaudeAgentClientStatus.FailedToConnect)
             self._connect_resolved.set()
             return False
@@ -1879,12 +1897,12 @@ class ClaudeCodeClient():
                                         ))
                                     in_flight_tools.clear()
                         except Exception as e:
-                            err_msg = f"Error communicating with Claude agent: {str(e)}"
-                            log.error(err_msg)
+                            error_text = redact_env_secrets(str(e))
+                            log.error(f"Error communicating with Claude agent: {error_text}")
                             if not self._reconnect_required:
                                 trans = i18n.response_bundle(response)
                                 response.stream(MarkdownData(
-                                    trans.__("Error communicating with Claude agent: %1", str(e))
+                                    trans.__("Error communicating with Claude agent: %1", error_text)
                                 ))
                         finally:
                             _emit(signal, {"id": event_id, "data": "query completed"})
@@ -1894,7 +1912,7 @@ class ClaudeCodeClient():
                         try:
                             server_info = await client.get_server_info()
                         except Exception as e:
-                            log.error(f"Error occurred while getting server info: {str(e)}")
+                            log.error(f"Error occurred while getting server info: {redact_env_secrets(str(e))}")
                             server_info = None
                         finally:
                             _emit(signal, {"id": event_id, "data": server_info})
@@ -1905,7 +1923,7 @@ class ClaudeCodeClient():
                                 # clear response messages
                                 pass
                         except Exception as e:
-                            log.error(f"Error occurred while clearing chat history: {str(e)}")
+                            log.error(f"Error occurred while clearing chat history: {redact_env_secrets(str(e))}")
                         finally:
                             # A new session must not inherit an armed bypass:
                             # realign permission tracking to default and tell the
@@ -1925,7 +1943,7 @@ class ClaudeCodeClient():
                         log.error(f"Unknown event type {event}")
         except Exception as e:
             self._client_thread = None
-            log.error(f"Error occurred while running MCP server thread: {str(e)}")
+            log.error(f"Error occurred while running MCP server thread: {redact_env_secrets(str(e))}")
             self._set_status(ClaudeAgentClientStatus.FailedToConnect)
             self._connect_resolved.set()
 
@@ -2023,7 +2041,7 @@ class ClaudeCodeClient():
                         self._reconnect_required = True
                         self._continue_conversation = True
                     except Exception as e:
-                        log.error(f"Error tearing down Claude subprocess on cancel: {str(e)}")
+                        log.error(f"Error tearing down Claude subprocess on cancel: {redact_env_secrets(str(e))}")
                     if self._reconnect_required:
                         self._mark_as_disconnected()
                     return {
@@ -2069,7 +2087,7 @@ class ClaudeCodeClient():
                             log.debug(f"Heartbeat sent after {int(current_time - start_time)}s")
                         except Exception as e:
                             last_heartbeat = current_time
-                            log.warning(f"Failed to send heartbeat: {e}")
+                            log.warning(f"Failed to send heartbeat: {redact_env_secrets(str(e))}")
                 time.sleep(CLAUDE_AGENT_CLIENT_RESPONSE_WAIT_TIME)
         finally:
             signal.disconnect(_on_client_response)
@@ -2910,11 +2928,14 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
             # worker thread died. Surface it so the user sees why instead of a
             # silent spinner stop.
             if isinstance(result, str) and result:
-                response.stream(MarkdownData(trans.__("**Claude agent error:** %1", result)))
+                response.stream(MarkdownData(trans.__("**Claude agent error:** %1", redact_env_secrets(result))))
         except Exception as e:
-            log.error(f"Error while handling Claude chat request: {e}", exc_info=True)
+            log.error(
+                "Error while handling Claude chat request: %s",
+                _scrubbed_traceback(),
+            )
             try:
-                response.stream(MarkdownData(trans.__("**Error:** %1", e)))
+                response.stream(MarkdownData(trans.__("**Error:** %1", redact_env_secrets(str(e)))))
             except Exception as stream_err:
                 log.debug(f"Could not stream error to client (likely closed websocket): {stream_err}")
         finally:
@@ -2959,7 +2980,7 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
                 options=completion_options,
             )
         except Exception as e:
-            log.error(f"Error while handling chat request!\n{e}")
+            log.error(f"Error while handling chat request!\n{redact_env_secrets(str(e))}")
             trans = i18n.response_bundle(response)
             response.stream(MarkdownData(trans.__("Oops! There was a problem handling chat request. Please try again with a different prompt.")))
             response.finish()

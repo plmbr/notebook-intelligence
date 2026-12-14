@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ReactWidget } from '@jupyterlab/apputils';
+import type { Message } from '@lumino/messaging';
 import { ISignal, Signal } from '@lumino/signaling';
 import { VscTriangleDown, VscTriangleRight, VscWarning } from '../icons';
 import * as path from 'path';
@@ -35,6 +36,7 @@ import { SettingsPanelComponentClaudeMCP } from './claude-mcp-panel';
 import { SettingsPanelComponentPlugins } from './plugins-panel';
 import { SettingsPanelComponentPerf } from './perf-panel';
 import { writeTextToClipboard } from '../utils';
+import { nextSecretValue, SECRET_MASK } from '../secret-mask';
 import {
   CHATBOOK_EXECUTION_MODES,
   clampChatbookExecutionMode,
@@ -118,6 +120,148 @@ function useNbiPolicies() {
 const OPENAI_COMPATIBLE_CHAT_MODEL_ID = 'openai-compatible-chat-model';
 
 /**
+ * Props for a key input. A saved login for the origin, such as a JupyterLab
+ * password, fills a password field it matches, and every change here
+ * auto-saves, so a fill would replace the key at once. Chrome also puts the
+ * saved username into a nearby text field, such as the model id.
+ * `autoComplete="off"` does not stop that, since browsers ignore it for
+ * password fields; `new-password` does. The cost is that a browser may offer to
+ * generate a password. The `data-*` attributes keep the extension-based
+ * password managers away, which do not read `autocomplete`.
+ */
+const SECRET_INPUT_PROPS = {
+  type: 'password',
+  autoComplete: 'new-password',
+  'data-1p-ignore': true,
+  'data-lpignore': 'true',
+  'data-bwignore': 'true'
+} as const;
+
+/**
+ * Select the mask when a key field gains focus, so the first keystroke or
+ * paste replaces it instead of landing beside it. (`nextSecretValue` handles
+ * the cases where the selection is lost.)
+ */
+function selectMask(event: React.FocusEvent<HTMLInputElement>): void {
+  if (event.target.value === SECRET_MASK) {
+    event.target.select();
+  }
+}
+
+/**
+ * An input that keeps what is typed to itself and hands it over when the
+ * field loses focus, or on Enter. Every change in the panel auto-saves, so a
+ * field read as it is typed would save each keystroke.
+ *
+ * For a key (`secret`) that matters because the server only keeps a stored key
+ * for the mask. A key replaced by a stray keystroke could not be recovered:
+ * undo puts the mask back in the field, but the key it stood for is already
+ * gone. For a Base URL, a half-typed address would be saved, and would take the
+ * stored key with it (see `DESTINATION_PROPERTY_IDS`). Held back like this, undo (or
+ * Escape) returns to the saved value and nothing is posted.
+ *
+ * A field cannot hand its edit over once it is being unmounted, since the panel
+ * saves through its parents' effects. `SettingsPanel` therefore takes focus
+ * out of the field before it is hidden or detached (`commitPendingEdit`).
+ */
+function DraftInput(
+  props: Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    'value' | 'onChange' | 'type'
+  > & {
+    value: string;
+    onCommit: (value: string) => void;
+    secret?: boolean;
+  }
+): JSX.Element {
+  const { value, onCommit, secret, onBlur, onFocus, onKeyDown, ...rest } =
+    props;
+  const [draft, setDraft] = useState(value);
+  const edited = useRef(false);
+
+  // Follow the saved value, unless an edit is in progress.
+  useEffect(() => {
+    if (!edited.current) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  const commit = () => {
+    if (!edited.current) {
+      return;
+    }
+    edited.current = false;
+    if (draft !== value) {
+      onCommit(draft);
+    } else {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <input
+      {...rest}
+      {...(secret ? SECRET_INPUT_PROPS : { type: 'text' })}
+      value={draft}
+      onChange={event => {
+        edited.current = true;
+        setDraft(
+          secret
+            ? nextSecretValue(draft, event.target.value)
+            : event.target.value
+        );
+      }}
+      onFocus={event => {
+        if (secret) {
+          selectMask(event);
+        }
+        onFocus?.(event);
+      }}
+      onBlur={event => {
+        commit();
+        onBlur?.(event);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          commit();
+        } else if (event.key === 'Escape' && edited.current) {
+          edited.current = false;
+          setDraft(value);
+        }
+        onKeyDown?.(event);
+      }}
+    />
+  );
+}
+
+/**
+ * Hand over an edit that is still in a focused field. A field only does that
+ * when it loses focus, so closing the panel with the cursor still in a key
+ * field, from its X, the menu or a shortcut, would drop what was pasted.
+ * Blurring it here runs the same path as clicking elsewhere, while the panel
+ * is still mounted, so the save goes out as usual.
+ */
+export function commitPendingEdit(root: HTMLElement | undefined): void {
+  const active = root?.ownerDocument?.activeElement;
+  if (active instanceof HTMLElement && root?.contains(active)) {
+    active.blur();
+  }
+}
+
+/**
+ * Property ids that say where a provider sends its key. A stored key must not
+ * follow a change to one of them: the server resolves the mask to empty when
+ * it changes (credential_mask.py), and the panel clears the field to match, so
+ * the empty key is visible rather than a mask that no longer stands for one.
+ */
+const DESTINATION_PROPERTY_IDS = new Set(['base_url']);
+
+/** Whether an edit moves a key's destination to a different address. */
+function destinationChanged(previous: string, next: string): boolean {
+  return previous.trim() !== next.trim();
+}
+
+/**
  * A required provider property left empty. The value persists as an empty
  * string and requests then go out with that field blank, which the endpoint
  * rejects, so the field has to say so rather than looking saved.
@@ -149,6 +293,7 @@ export function ModelPropertyList(props: {
     description: string;
     value: string;
     optional?: boolean;
+    secret?: boolean;
   }[];
   providerId: string;
   modelId: string;
@@ -187,6 +332,7 @@ export function ModelPropertyField(props: {
     description: string;
     value: string;
     optional?: boolean;
+    secret?: boolean;
   };
   inputName: string;
   onChange: (value: string) => void;
@@ -202,19 +348,36 @@ export function ModelPropertyField(props: {
           ? optionalLabel(trans, property.name)
           : property.name}
       </div>
-      <input
-        name={inputName}
-        placeholder={property.description}
-        className="jp-mod-styled"
-        spellCheck={false}
-        value={property.value}
-        aria-invalid={showError ? true : undefined}
-        onChange={event => {
-          setTouched(true);
-          onChange(event.target.value);
-        }}
-        onBlur={() => setTouched(true)}
-      />
+      {property.secret || DESTINATION_PROPERTY_IDS.has(property.id) ? (
+        // The required-field error waits for the blur that hands the value
+        // over, so it does not show while the first characters are typed.
+        <DraftInput
+          secret={property.secret}
+          name={inputName}
+          placeholder={property.description}
+          className="jp-mod-styled"
+          spellCheck={false}
+          value={property.value}
+          aria-invalid={showError ? true : undefined}
+          onCommit={onChange}
+          onBlur={() => setTouched(true)}
+        />
+      ) : (
+        <input
+          name={inputName}
+          type="text"
+          placeholder={property.description}
+          className="jp-mod-styled"
+          spellCheck={false}
+          value={property.value}
+          aria-invalid={showError ? true : undefined}
+          onChange={event => {
+            setTouched(true);
+            onChange(event.target.value);
+          }}
+          onBlur={() => setTouched(true)}
+        />
+      )}
       {showError && (
         <div className="nbi-form-field-error">
           {trans.__('%1 is required.', property.name)}
@@ -249,6 +412,17 @@ export class SettingsPanel extends ReactWidget {
   selectTab(tab: string): void {
     this._activeTab = tab;
     this._tabRequested.emit(tab);
+  }
+
+  protected onBeforeHide(msg: Message): void {
+    commitPendingEdit(this.node);
+    super.onBeforeHide(msg);
+  }
+
+  // Before the parent's handler, which unmounts the React tree.
+  protected onBeforeDetach(msg: Message): void {
+    commitPendingEdit(this.node);
+    super.onBeforeDetach(msg);
   }
 
   render(): JSX.Element {
@@ -659,6 +833,34 @@ function SettingsPanelComponentGeneral(props: any) {
     }
   };
 
+  // Picking another model of the same provider. Its properties come from the
+  // capabilities, which are refetched after each save, rather than staying
+  // those of the previous model: the old list would be posted under the new
+  // model's id, and a masked key in it would be resolved against the new
+  // model's (usually empty) value and saved as empty.
+  const selectModel = (
+    modelId: string,
+    modelType: 'chat' | 'inline-completion'
+  ) => {
+    const models =
+      modelType === 'chat'
+        ? nbiConfig.chatModels
+        : nbiConfig.inlineCompletionModels;
+    const providerId =
+      modelType === 'chat' ? chatModelProvider : inlineCompletionModelProvider;
+    const model = models.find(
+      (candidate: any) =>
+        candidate.provider === providerId && candidate.id === modelId
+    );
+    if (modelType === 'chat') {
+      setChatModel(modelId);
+      setChatModelProperties(model?.properties ?? []);
+    } else {
+      setInlineCompletionModel(modelId);
+      setInlineCompletionModelProperties(model?.properties ?? []);
+    }
+  };
+
   const onModelPropertyChange = (
     modelType: 'chat' | 'inline-completion',
     propertyId: string,
@@ -668,9 +870,20 @@ function SettingsPanelComponentGeneral(props: any) {
       modelType === 'chat'
         ? chatModelProperties
         : inlineCompletionModelProperties;
+    const changed = modelProperties.find(
+      (property: any) => property.id === propertyId
+    );
+    // A key stored for one address must not follow the model to another.
+    const clearKeys =
+      DESTINATION_PROPERTY_IDS.has(propertyId) &&
+      changed !== undefined &&
+      destinationChanged(changed.value ?? '', value);
     const updatedProperties = modelProperties.map((property: any) => {
       if (property.id === propertyId) {
         return { ...property, value };
+      }
+      if (clearKeys && property.secret && property.value === SECRET_MASK) {
+        return { ...property, value: '' };
       }
       return property;
     });
@@ -681,17 +894,28 @@ function SettingsPanelComponentGeneral(props: any) {
     }
   };
 
+  // The model property lists start empty and fill from the capabilities in the
+  // mount effect below. A save before that posts models with no properties,
+  // which replaces what config.json holds for them and leaves the next save's
+  // masked keys with nothing to stand for.
+  const [modelPropertiesLoaded, setModelPropertiesLoaded] = useState(false);
+
   useEffect(() => {
     updateModelOptionsForProvider(chatModelProvider, 'chat');
     updateModelOptionsForProvider(
       inlineCompletionModelProvider,
       'inline-completion'
     );
+    setModelPropertiesLoaded(true);
   }, []);
 
   useEffect(() => {
+    if (!modelPropertiesLoaded) {
+      return;
+    }
     handleSaveSettings();
   }, [
+    modelPropertiesLoaded,
     defaultChatMode,
     chatModelProvider,
     chatModel,
@@ -702,6 +926,12 @@ function SettingsPanelComponentGeneral(props: any) {
     storeGitHubAccessToken,
     inlineCompletionDebouncerDelay
   ]);
+
+  // A provider the capabilities no longer list shows as "None".
+  const providerSelectValue = (providerId: string) =>
+    llmProviders.some((provider: any) => provider.id === providerId)
+      ? providerId
+      : 'none';
 
   return (
     <div className="config-dialog">
@@ -760,6 +990,7 @@ function SettingsPanelComponentGeneral(props: any) {
                   >
                     <select
                       className="jp-mod-styled"
+                      value={providerSelectValue(chatModelProvider)}
                       disabled={settingLocks.chat_model_provider.locked}
                       onChange={event =>
                         updateModelOptionsForProvider(
@@ -769,24 +1000,11 @@ function SettingsPanelComponentGeneral(props: any) {
                       }
                     >
                       {llmProviders.map((provider: any, index: number) => (
-                        <option
-                          key={index}
-                          value={provider.id}
-                          selected={provider.id === chatModelProvider}
-                        >
+                        <option key={index} value={provider.id}>
                           {provider.name}
                         </option>
                       ))}
-                      <option
-                        key={-1}
-                        value="none"
-                        selected={
-                          chatModelProvider === 'none' ||
-                          !llmProviders.find(
-                            provider => provider.id === chatModelProvider
-                          )
-                        }
-                      >
+                      <option key={-1} value="none">
                         {trans._p('model provider', 'None')}
                       </option>
                     </select>
@@ -811,17 +1029,14 @@ function SettingsPanelComponentGeneral(props: any) {
                           >
                             <select
                               className="jp-mod-styled"
+                              value={chatModel}
                               disabled={settingLocks.chat_model_id.locked}
                               onChange={event =>
-                                setChatModel(event.target.value)
+                                selectModel(event.target.value, 'chat')
                               }
                             >
                               {chatModels.map((model: any, index: number) => (
-                                <option
-                                  key={index}
-                                  value={model.id}
-                                  selected={model.id === chatModel}
-                                >
+                                <option key={index} value={model.id}>
                                   {model.name}
                                 </option>
                               ))}
@@ -896,6 +1111,7 @@ function SettingsPanelComponentGeneral(props: any) {
                 >
                   <select
                     className="jp-mod-styled"
+                    value={providerSelectValue(inlineCompletionModelProvider)}
                     disabled={
                       settingLocks.inline_completion_model_provider.locked
                     }
@@ -907,25 +1123,11 @@ function SettingsPanelComponentGeneral(props: any) {
                     }
                   >
                     {llmProviders.map((provider: any, index: number) => (
-                      <option
-                        key={index}
-                        value={provider.id}
-                        selected={provider.id === inlineCompletionModelProvider}
-                      >
+                      <option key={index} value={provider.id}>
                         {provider.name}
                       </option>
                     ))}
-                    <option
-                      key={-1}
-                      value="none"
-                      selected={
-                        inlineCompletionModelProvider === 'none' ||
-                        !llmProviders.find(
-                          provider =>
-                            provider.id === inlineCompletionModelProvider
-                        )
-                      }
-                    >
+                    <option key={-1} value="none">
                       {trans._p('model provider', 'None')}
                     </option>
                   </select>
@@ -948,20 +1150,17 @@ function SettingsPanelComponentGeneral(props: any) {
                     >
                       <select
                         className="jp-mod-styled"
+                        value={inlineCompletionModel}
                         disabled={
                           settingLocks.inline_completion_model_id.locked
                         }
                         onChange={event =>
-                          setInlineCompletionModel(event.target.value)
+                          selectModel(event.target.value, 'inline-completion')
                         }
                       >
                         {inlineCompletionModels.map(
                           (model: any, index: number) => (
-                            <option
-                              key={index}
-                              value={model.id}
-                              selected={model.id === inlineCompletionModel}
-                            >
+                            <option key={index} value={model.id}>
                               {model.name}
                             </option>
                           )
@@ -1708,6 +1907,15 @@ function SettingsPanelComponentClaude(props: any) {
   const [baseUrl, setBaseUrl] = useState(
     nbiConfig.claudeSettings.base_url ?? ''
   );
+
+  // A key stored for one address must not follow the panel to another: clear
+  // the field with the change, as the server does, so the empty key shows.
+  const onBaseUrlCommit = (value: string) => {
+    if (apiKey === SECRET_MASK && destinationChanged(baseUrl, value)) {
+      setApiKey('');
+    }
+    setBaseUrl(value);
+  };
   const [settingSources, setSettingSources] = useState(
     nbiConfig.claudeSettings.setting_sources ?? []
   );
@@ -2241,7 +2449,8 @@ function SettingsPanelComponentClaude(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <input
+                  <DraftInput
+                    secret
                     name="chat-model-id-input"
                     placeholder={
                       settingLocks.claude_api_key.locked
@@ -2253,14 +2462,14 @@ function SettingsPanelComponentClaude(props: any) {
                     value={settingLocks.claude_api_key.locked ? '' : apiKey}
                     disabled={settingLocks.claude_api_key.locked}
                     title={lockedTip(trans, settingLocks.claude_api_key.locked)}
-                    onChange={event => setApiKey(event.target.value)}
+                    onCommit={setApiKey}
                   />
                 </div>
                 <div className="form-field-row">
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('Base URL'))}
                   </div>
-                  <input
+                  <DraftInput
                     name="chat-model-id-input"
                     placeholder={
                       settingLocks.claude_base_url.locked
@@ -2275,7 +2484,7 @@ function SettingsPanelComponentClaude(props: any) {
                       trans,
                       settingLocks.claude_base_url.locked
                     )}
-                    onChange={event => setBaseUrl(event.target.value)}
+                    onCommit={onBaseUrlCommit}
                   />
                 </div>
               </div>
@@ -2302,6 +2511,15 @@ function SettingsPanelComponentAcp(props: any) {
   );
   const [apiKey, setApiKey] = useState(nbiConfig.acpSettings.api_key ?? '');
   const [baseUrl, setBaseUrl] = useState(nbiConfig.acpSettings.base_url ?? '');
+
+  // A key stored for one address must not follow the panel to another: clear
+  // the field with the change, as the server does, so the empty key shows.
+  const onBaseUrlCommit = (value: string) => {
+    if (apiKey === SECRET_MASK && destinationChanged(baseUrl, value)) {
+      setApiKey('');
+    }
+    setBaseUrl(value);
+  };
   const [fullAccess, setFullAccess] = useState(
     nbiConfig.acpSettings.full_access === true
   );
@@ -2476,7 +2694,8 @@ function SettingsPanelComponentAcp(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <input
+                  <DraftInput
+                    secret
                     name="acp-api-key-input"
                     placeholder={
                       settingLocks.acp_api_key.locked
@@ -2488,14 +2707,14 @@ function SettingsPanelComponentAcp(props: any) {
                     value={settingLocks.acp_api_key.locked ? '' : apiKey}
                     disabled={settingLocks.acp_api_key.locked}
                     title={lockedTip(trans, settingLocks.acp_api_key.locked)}
-                    onChange={event => setApiKey(event.target.value)}
+                    onCommit={setApiKey}
                   />
                 </div>
                 <div className="form-field-row">
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('Base URL'))}
                   </div>
-                  <input
+                  <DraftInput
                     name="acp-base-url-input"
                     placeholder={
                       settingLocks.acp_base_url.locked
@@ -2507,7 +2726,7 @@ function SettingsPanelComponentAcp(props: any) {
                     value={settingLocks.acp_base_url.locked ? '' : baseUrl}
                     disabled={settingLocks.acp_base_url.locked}
                     title={lockedTip(trans, settingLocks.acp_base_url.locked)}
-                    onChange={event => setBaseUrl(event.target.value)}
+                    onCommit={onBaseUrlCommit}
                   />
                 </div>
               </div>
