@@ -203,6 +203,35 @@ class TestMcpEditorMask:
             restore_masked_mcp_config(posted, MCP)
         assert caught.value.moved == ["local"]
 
+    @pytest.mark.parametrize(
+        "name, value",
+        [
+            ("HTTPS_PROXY", "http://user:pass@new-host:8080"),
+            ("AUTH_SERVER", "https://new-host.example"),
+            ("PROXY_URL", "http://user:pass@new-host:8080"),
+        ],
+    )
+    def test_an_added_address_that_looks_like_a_credential_is_a_destination_change(
+        self, name, value
+    ):
+        # A proxy that carries a login, or a name with a credential word in it,
+        # still says where the stored token is sent.
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"][name] = value
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, MCP)
+        assert caught.value.moved == ["local"]
+
+    def test_a_changed_address_that_looks_like_a_credential_is_a_destination_change(
+        self,
+    ):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "https://old-host.example"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "https://new-host.example"
+        with pytest.raises(UnresolvedMaskError):
+            restore_masked_mcp_config(posted, stored)
+
     def test_a_credential_env_edit_is_not_a_destination_change(self):
         posted = mask_mcp_config(MCP)
         posted["mcpServers"]["local"]["env"]["NEW_API_TOKEN"] = "added-token-7"
