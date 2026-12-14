@@ -136,8 +136,12 @@ class NBIConfig:
 
     def stored_secret_values(self) -> list:
         """Credential values kept in config.json and mcp.json, for redacting
-        shell output (see ``util.set_stored_secret_provider``)."""
-        return collect_stored_secrets([self.user_config, self.env_config], self.mcp)
+        shell output (see ``util.set_stored_secret_provider``). Each layer is
+        read on its own: the merged ``mcp`` keeps only the user's servers when
+        that file defines any, which would drop the administrator's tokens."""
+        return collect_stored_secrets(
+            [self.user_config, self.env_config], [self.env_mcp, self.user_mcp]
+        )
 
     def get(self, key, default=None):
         return self.user_config.get(key, self.env_config.get(key, default))

@@ -655,7 +655,9 @@ def is_placeholder_api_key(value: str) -> bool:
 def collect_stored_secrets(configs: Iterable[Any], mcp: Any) -> list:
     """Every credential value NBI keeps in its config, for output redaction.
 
-    ``configs`` are config.json layers; ``mcp`` is the merged mcp.json.
+    ``configs`` are config.json layers. ``mcp`` is an mcp.json document, or a
+    list of them: pass the layers separately, since merging them drops the
+    environment file's servers whenever the user's file defines any.
     """
     found = []
 
@@ -679,13 +681,14 @@ def collect_stored_secrets(configs: Iterable[Any], mcp: Any) -> list:
             for prop in properties if isinstance(properties, list) else []:
                 if isinstance(prop, dict) and _is_secret_property(prop):
                     add(prop.get("value"))
-    for server in _mcp_servers(mcp).values():
-        if not isinstance(server, dict):
-            continue
-        for field in _MCP_CREDENTIAL_FIELDS:
-            values = server.get(field)
-            if isinstance(values, dict):
-                for key, value in values.items():
-                    if _is_secret_name(key):
-                        add(value)
+    for document in mcp if isinstance(mcp, (list, tuple)) else [mcp]:
+        for server in _mcp_servers(document).values():
+            if not isinstance(server, dict):
+                continue
+            for field in _MCP_CREDENTIAL_FIELDS:
+                values = server.get(field)
+                if isinstance(values, dict):
+                    for key, value in values.items():
+                        if _is_secret_name(key):
+                            add(value)
     return found

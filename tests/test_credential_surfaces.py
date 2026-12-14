@@ -556,6 +556,18 @@ class TestFileToolsRefuseNbiConfig:
         assert is_protected_nbi_path(home_root / "nbi.mcp.temp.json")
         assert not is_protected_nbi_path(home_root / "notes.txt")
 
+    def test_case_variants_of_a_file_that_does_not_exist_yet_are_refused(
+        self, tmp_path, monkeypatch
+    ):
+        # On a case-insensitive filesystem these name the same files, and
+        # neither the resolved path nor the inode can match one that is
+        # not there yet.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert is_protected_nbi_path(tmp_path / ".Jupyter" / "NBI" / "MCP.json")
+        assert is_protected_nbi_path(tmp_path / ".jupyter" / "nbi" / "Config.JSON")
+        assert is_protected_nbi_path(tmp_path / "Nbi.Mcp.Temp.JSON")
+        assert not is_protected_nbi_path(tmp_path / ".jupyter" / "nbi" / "notes.json")
+
 
 class TestStoredSecretRedaction:
     @pytest.fixture(autouse=True)
@@ -866,6 +878,27 @@ class TestClaudeStreamErrorScrubbing:
         assert "proxy-master-key-0042" not in repr(payload)
         assert "Stream interrupted" in payload["choices"][0]["delta"]["content"]
         assert "proxy-master-key-0042" not in payload["nbi_stream_error"]
+
+    def test_collects_from_each_mcp_layer_separately(self):
+        # The merge replaces the environment file's whole mcpServers block as
+        # soon as the user's file has one, so a merged document loses the
+        # administrator's tokens.
+        env_mcp = {"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}}
+        user_mcp = {"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}}
+        values = collect_stored_secrets([], [env_mcp, user_mcp])
+        assert {"admin-token-12345", "user-token-67890"} <= set(values)
+
+    def test_the_config_reports_the_environment_layer_mcp_secrets(self):
+        from notebook_intelligence.config import NBIConfig
+
+        config = SimpleNamespace(
+            user_config={},
+            env_config={},
+            env_mcp={"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}},
+            user_mcp={"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}},
+        )
+        values = NBIConfig.stored_secret_values(config)
+        assert {"admin-token-12345", "user-token-67890"} <= set(values)
 
 
 class TestRedactionCaches:

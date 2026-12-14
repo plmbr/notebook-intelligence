@@ -100,19 +100,27 @@ def is_protected_nbi_path(path) -> bool:
         resolved = Path(path).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
         return False
-    if resolved.name == NBI_MCP_TEMP_FILENAME:
+    if resolved.name.casefold() == NBI_MCP_TEMP_FILENAME:
         return True
     paths, file_ids = _resolved_protected_paths()
-    if resolved in paths:
+    # Compared without case: on a case-insensitive filesystem (default macOS
+    # and Windows) a different spelling names the same file, including one
+    # that does not exist yet, which the inode cannot match. On a
+    # case-sensitive one this also refuses a file that differs only in case,
+    # which costs nothing.
+    if _fold(resolved) in paths:
         return True
-    # Same file under another name: a different-case spelling on a
-    # case-insensitive filesystem, or a hard link. The path match above
-    # cannot see either, the device and inode can.
+    # Same file under another name, such as a hard link. The path match above
+    # cannot see it, the device and inode can.
     try:
         info = os.stat(resolved)
     except (OSError, ValueError):
         return False
     return (info.st_dev, info.st_ino) in file_ids
+
+
+def _fold(path) -> str:
+    return os.path.normcase(str(path)).casefold()
 
 
 def invalidate_protected_paths_cache() -> None:
@@ -134,7 +142,7 @@ def _resolved_protected_paths() -> tuple:
     for candidate in [*_default_protected_paths(), *_registered_protected_paths]:
         try:
             path = Path(candidate).expanduser().resolve()
-            resolved.add(path)
+            resolved.add(_fold(path))
             info = os.stat(path)
         except FileNotFoundError:
             continue
