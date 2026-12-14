@@ -126,7 +126,9 @@ Click the Binder badge in the pull request comments to open JupyterLab with that
 
 GitHub posts the badge when a PR is opened or reopened. If an existing PR has no badge, open `https://mybinder.org/v2/gh/<owner>/<repo>/<branch>?urlpath=lab` using the PR's source repository and branch. For a fork PR, use the fork owner's name. Encode any slash in the branch name as `%2F`.
 
-You can test the notebook UI without signing in. The public preview includes no model credentials. Both Binder and a local install run the PR's code. Review that code before signing in to Copilot or entering an API key, and use a local development install for tests that need credentials.
+If your branch lacks `binder/`, merge `main` into it or rebase onto `main` before launching the preview.
+
+Never sign in to Copilot or enter an API key in a Binder preview. For tests that need credentials, review the code and use a local development install.
 
 ## Development install
 
