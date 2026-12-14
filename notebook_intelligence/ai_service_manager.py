@@ -665,6 +665,8 @@ class AIServiceManager(Host):
 
         Stored model entries hold only property ids and values, so provider
         ``secret`` flags come from the live models this manager already keeps.
+        When a provider or model is not registered yet, only ``api_key`` and
+        other always-secret ids are collected until the live model is known.
         """
 
         def secret_ids(model_type: str, model_config: dict) -> frozenset:

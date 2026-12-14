@@ -545,6 +545,15 @@ class TestFileToolsRefuseNbiConfig:
         assert "REAL" not in result
         assert "notes.txt" in result
 
+    def test_search_reports_protected_when_only_config_would_match(self, home_root):
+        result = _run(
+            toolsets.search_files,
+            pattern="**/*",
+            directory=".jupyter/nbi",
+            content_pattern="sk-REAL",
+        )
+        assert result == toolsets.PROTECTED_NBI_FILE_MESSAGE
+
     def test_a_symlink_to_config_is_refused(self, home_root):
         (home_root / "link.json").symlink_to(home_root / ".jupyter/nbi/config.json")
         assert _run(toolsets.read_file, file_path="link.json") == (
@@ -1155,6 +1164,24 @@ class TestReviewFixes:
         is_protected_nbi_path(tmp_path / "x.json")
         assert util_mod._protected_paths_cache is not None
         config.save()
+        assert util_mod._protected_paths_cache is None
+
+    def test_config_load_drops_the_protected_cache(self, tmp_path):
+        from notebook_intelligence.config import NBIConfig
+
+        config = NBIConfig.__new__(NBIConfig)
+        config.nbi_user_dir = str(tmp_path / "nbi")
+        config.user_config_file = str(tmp_path / "nbi" / "config.json")
+        config.user_mcp_file = str(tmp_path / "nbi" / "mcp.json")
+        config.env_config_file = str(tmp_path / "env-config.json")
+        config.env_mcp_file = str(tmp_path / "env-mcp.json")
+        config.deprecated_env_config_file = str(tmp_path / "dep-env.json")
+        config.deprecated_user_config_file = str(tmp_path / "dep-user.json")
+        config.user_config, config.env_config = {}, {}
+        config.user_mcp, config.env_mcp = {}, {}
+        is_protected_nbi_path(tmp_path / "x.json")
+        assert util_mod._protected_paths_cache is not None
+        config.load()
         assert util_mod._protected_paths_cache is None
 
     def test_a_mention_cannot_reach_the_config_through_a_symlink(self, home_root):

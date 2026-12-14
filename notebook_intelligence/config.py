@@ -87,6 +87,7 @@ class NBIConfig:
         finally:
             # Redaction caches the credentials found here; see util.py.
             invalidate_stored_secret_cache()
+            invalidate_protected_paths_cache()
 
     def _read_files(self):
         if os.path.exists(self.env_config_file):

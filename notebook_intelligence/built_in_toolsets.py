@@ -570,6 +570,7 @@ async def search_files(
         ]
         files = []
         seen = set()
+        protected_hits = 0
         for cand in _iter_pattern_matches(search_dir, segments, root_dir):
             # Optional file_pattern filter. Preserve the original path-aware
             # behavior: Path.match is right-anchored, so a bare basename glob
@@ -597,6 +598,7 @@ async def search_files(
                 # existence can be inferred. Matches read_file's gate.
                 continue
             if is_protected_nbi_path(safe_file):
+                protected_hits += 1
                 continue
             # Safe to stat now: the path is confirmed inside the workspace.
             if safe_file.is_file():
@@ -607,6 +609,8 @@ async def search_files(
         files.sort(key=lambda item: str(item[1]))
 
         if not files:
+            if protected_hits:
+                return PROTECTED_NBI_FILE_MESSAGE
             pinfo = file_pattern if file_pattern else pattern
             return f"No files found matching pattern '{pinfo}' in '{directory}'"
 
