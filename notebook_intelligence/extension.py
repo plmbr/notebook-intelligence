@@ -1577,7 +1577,7 @@ class MCPConfigFileHandler(APIHandler):
                 )
             else:
                 message = trans.__(
-                    "These MCP values are masked and have no saved value to keep: %1. Enter the real value.",
+                    "Enter the real value; these masked values have nothing saved to keep: %1.",
                     ", ".join(exc.names),
                 )
             self.set_status(400)
