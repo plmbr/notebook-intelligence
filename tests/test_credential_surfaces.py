@@ -64,6 +64,8 @@ class TestCredentialNames:
             "accessToken", "ADO_PAT", "GITHUB_PAT", "DB_PASS", "DB_PASSWORD",
             "OAUTH_CLIENT_SECRET", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
             "DB_CONNECTION_STRING", "MCP_SESSION_COOKIE",
+            "PGPASSWORD", "NGROK_AUTHTOKEN", "ACCESSTOKEN", "MYSQL_PWD",
+            "DB_PWD", "AWS_SESSIONTOKEN", "SLACK_BOTSECRET",
         ],
     )
     def test_credential_names_are_masked(self, name):
@@ -75,7 +77,8 @@ class TestCredentialNames:
             "KEYBOARD_LAYOUT", "BYPASS_PROXY", "GIT_AUTHOR_NAME", "TOKENIZER_PATH",
             "GOOGLE_APPLICATION_CREDENTIALS", "TOKEN_FILE", "SSH_KEY_PATH",
             "PASSWORD_FILE", "AUTH_URL", "X-Tenant", "LOG_LEVEL", "HTTPS_PROXY",
-            "GITHUB_HOST", "PATH", "PWD", "DATABASE_URL",
+            "GITHUB_HOST", "PATH", "PWD", "DATABASE_URL", "TOKENIZERS_PARALLELISM",
+            "SECRETARY", "OLDPWD",
         ],
     )
     def test_other_names_are_left_readable(self, name):
@@ -101,6 +104,25 @@ class TestCredentialNames:
             "KEYBOARD_LAYOUT": "dvorak",
         }
         assert restore_masked_mcp_config(mask_mcp_config(config), config) == config
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "redis://:pw-secret-1@cache.example:6379/0",
+            "postgres://app:pw-secret-1@db.example/main",
+        ],
+    )
+    def test_a_url_password_with_or_without_a_username_is_masked(self, url):
+        config = {"mcpServers": {"s": {"command": "uvx", "env": {"CACHE": url}}}}
+        assert mask_mcp_config(config)["mcpServers"]["s"]["env"] == {"CACHE": SECRET_MASK}
+
+    @pytest.mark.parametrize(
+        "url",
+        ["redis://cache.example:6379/0", "https://example.com:8080/a@b", "ws://localhost:3000"],
+    )
+    def test_a_url_without_a_password_is_left_readable(self, url):
+        config = {"mcpServers": {"s": {"command": "uvx", "env": {"CACHE": url}}}}
+        assert mask_mcp_config(config)["mcpServers"]["s"]["env"] == {"CACHE": url}
 
     def test_a_url_with_a_password_is_not_a_destination_change_when_masked(self):
         config = {
