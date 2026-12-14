@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 SECRET_MASK = "********"
@@ -652,18 +652,34 @@ def is_placeholder_api_key(value: str) -> bool:
     return value.strip().lower().replace("_", "-") in PLACEHOLDER_API_KEYS
 
 
-def collect_stored_secrets(configs: Iterable[Any], mcp: Any) -> list:
+_MODEL_CONFIG_KEYS = (
+    ("chat_model", "chat"),
+    ("inline_completion_model", "inline-completion"),
+    ("embedding_model", "embedding"),
+)
+
+
+def collect_stored_secrets(
+    configs: Iterable[Any],
+    mcp: Any,
+    secret_ids_for_model: Optional[Callable[[str, dict], Iterable[str]]] = None,
+) -> list:
     """Every credential value NBI keeps in its config, for output redaction.
 
     ``configs`` are config.json layers. ``mcp`` is an mcp.json document, or a
     list of them: pass the layers separately, since merging them drops the
     environment file's servers whenever the user's file defines any.
+
+    Stored model entries hold only property ids and values, so ids a provider
+    flags ``secret`` (other than ``api_key``) need ``secret_ids_for_model``:
+    ``(model_type, entry) -> ids``.
     """
     found = []
 
     def add(value: Any) -> None:
         if isinstance(value, str) and value and value != SECRET_MASK:
             parts = credential_parts(value)
+            parts.extend(url_passwords(value))
             # `Bearer not-needed` is as much a placeholder as `not-needed`.
             if not any(is_placeholder_api_key(part) for part in parts):
                 found.extend(parts)
@@ -675,11 +691,18 @@ def collect_stored_secrets(configs: Iterable[Any], mcp: Any) -> list:
             settings = config.get(key)
             if isinstance(settings, dict):
                 add(settings.get("api_key"))
-        for key in ("chat_model", "inline_completion_model"):
-            model = config.get(key)
-            properties = model.get("properties") if isinstance(model, dict) else None
+        for config_key, model_type in _MODEL_CONFIG_KEYS:
+            model = config.get(config_key)
+            if not isinstance(model, dict):
+                continue
+            secret_ids = (
+                secret_ids_for_model(model_type, model)
+                if secret_ids_for_model is not None
+                else ()
+            )
+            properties = model.get("properties")
             for prop in properties if isinstance(properties, list) else []:
-                if isinstance(prop, dict) and _is_secret_property(prop):
+                if isinstance(prop, dict) and _is_secret_property(prop, secret_ids):
                     add(prop.get("value"))
     for document in mcp if isinstance(mcp, (list, tuple)) else [mcp]:
         for server in _mcp_servers(document).values():
@@ -689,6 +712,9 @@ def collect_stored_secrets(configs: Iterable[Any], mcp: Any) -> list:
                 values = server.get(field)
                 if isinstance(values, dict):
                     for key, value in values.items():
-                        if _is_secret_name(key):
+                        if _is_credential(key, value) or (
+                            isinstance(value, str)
+                            and bool(_AUTH_SCHEME_VALUE.match(value))
+                        ):
                             add(value)
     return found

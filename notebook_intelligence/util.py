@@ -855,10 +855,12 @@ def redact_env_secrets(text: str) -> str:
         for name, value in os.environ.items()
         if value and _looks_like_secret_env_name(name)
     ]
-    # Credentials NBI itself stores (API keys, MCP headers) rarely carry a
-    # known prefix, so a `cat config.json` would otherwise show them.
-    sensitive_values.extend(_stored_secret_values())
     out = _replace_values(text, sensitive_values)
+    # Credentials NBI itself stores (API keys, MCP headers) rarely carry a
+    # known prefix, so a `cat config.json` would otherwise show them. Same
+    # shorter floor as explicit CLI credential args in ``_scrub_error_text``.
+    stored_values = _stored_secret_values()
+    out = _replace_values(out, stored_values, min_len=_EXPLICIT_SECRET_MIN_LEN)
     # ANTHROPIC_CUSTOM_HEADERS carries gateway credentials under header names
     # that the env-name patterns do not match (``x-api-key: ...``). The usual
     # floor applies: this text is shell output as well as error text, and a

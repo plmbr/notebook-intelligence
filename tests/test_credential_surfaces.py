@@ -646,6 +646,10 @@ class TestStoredSecretRedaction:
         set_stored_secret_provider(lambda: ["litellm-master-key-9f8e7d6c"])
         assert "litellm-master-key" not in redact_env_secrets(text)
 
+    def test_a_short_stored_mcp_token_is_scrubbed(self):
+        set_stored_secret_provider(lambda: ["abc123"])
+        assert redact_env_secrets("token abc123 here") == "token <redacted> here"
+
     def test_a_failing_provider_does_not_break_redaction(self):
         def boom():
             raise RuntimeError("config unreadable")
@@ -1020,6 +1024,63 @@ class TestReviewFixes:
             [], {"mcpServers": {"s": {"headers": {"Authorization": "Bearer not-needed"}}}}
         )
         assert values == []
+
+    def test_embedding_model_keys_are_collected(self):
+        values = collect_stored_secrets(
+            [
+                {
+                    "embedding_model": {
+                        "properties": [{"id": "api_key", "value": "embed-secret-key-1"}]
+                    }
+                }
+            ],
+            None,
+        )
+        assert "embed-secret-key-1" in values
+
+    def test_mcp_env_url_passwords_are_collected(self):
+        values = collect_stored_secrets(
+            [],
+            {
+                "mcpServers": {
+                    "db": {
+                        "env": {
+                            "DATABASE_URL": "postgres://user:db-pass-secret@localhost/db"
+                        }
+                    }
+                }
+            },
+        )
+        assert "postgres://user:db-pass-secret@localhost/db" in values
+        assert "db-pass-secret" in values
+
+    def test_mcp_bearer_values_are_collected_under_neutral_names(self):
+        values = collect_stored_secrets(
+            [],
+            {
+                "mcpServers": {
+                    "s": {"headers": {"X-Production": "Bearer tok-under-neutral-name"}}
+                }
+            },
+        )
+        assert {
+            "Bearer tok-under-neutral-name",
+            "tok-under-neutral-name",
+        } <= set(values)
+
+    def test_provider_secret_property_ids_are_collected(self):
+        values = collect_stored_secrets(
+            [
+                {
+                    "chat_model": {
+                        "properties": [{"id": "access_token", "value": "oauth-access-999"}]
+                    }
+                }
+            ],
+            None,
+            secret_ids_for_model=lambda _type, _model: frozenset({"access_token"}),
+        )
+        assert values == ["oauth-access-999"]
 
     def test_a_save_during_collection_is_not_cached(self):
         calls = []

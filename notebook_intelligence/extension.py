@@ -100,6 +100,7 @@ from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.llm_providers.property_labels import translate_model_properties
 from notebook_intelligence.credential_mask import (
     UnresolvedMaskError,
+    collect_stored_secrets,
     has_masked_mcp_values,
     mask_mcp_config,
     mask_model_config,
@@ -768,6 +769,20 @@ def _mask_stored_model_config(model_type: str, model_config):
     return mask_model_config(
         model_config,
         secret_property_ids(_live_model_properties(model_type, model_config)),
+    )
+
+
+def _stored_secrets_for_redaction() -> list:
+    """Credential values in config.json and mcp.json for shell-output scrubbing."""
+    nbi = ai_service_manager.nbi_config
+
+    def secret_ids(model_type: str, model_config: dict) -> frozenset:
+        return secret_property_ids(_live_model_properties(model_type, model_config))
+
+    return collect_stored_secrets(
+        [nbi.user_config, nbi.env_config],
+        [nbi.env_mcp, nbi.user_mcp],
+        secret_ids_for_model=secret_ids,
     )
 
 
@@ -4891,7 +4906,7 @@ class NotebookIntelligence(ExtensionApp):
         })
         # Shell-tool output is scrubbed of the credentials kept in config.json
         # and mcp.json, which rarely carry a recognizable prefix.
-        set_stored_secret_provider(ai_service_manager.nbi_config.stored_secret_values)
+        set_stored_secret_provider(_stored_secrets_for_redaction)
         # Apply env-var perf policy/locks immediately at boot, mirroring the
         # comment above about acp_mode: don't wait for the first config POST
         # to see a force-on/force-off admin policy take effect.

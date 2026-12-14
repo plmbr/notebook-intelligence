@@ -638,7 +638,8 @@ class AIServiceManager(Host):
     def get_model_properties(
         self, model_type: str, provider_id: str, model_id: str
     ) -> list[LLMProviderProperty]:
-        """The live property objects of a chat or inline completion model.
+        """The live property objects of a chat, inline completion, or embedding
+        model.
 
         They hold the values loaded from config.json for the selected model and
         keep the last values of a model that is no longer selected. Empty when
@@ -647,11 +648,12 @@ class AIServiceManager(Host):
         provider = self.get_llm_provider(provider_id)
         if provider is None:
             return []
-        models = (
-            provider.chat_models
-            if model_type == "chat"
-            else provider.inline_completion_models
-        )
+        if model_type == "chat":
+            models = provider.chat_models
+        elif model_type == "inline-completion":
+            models = provider.inline_completion_models
+        else:
+            models = provider.embedding_models
         for model in models:
             if model.id == model_id:
                 return list(model.properties)

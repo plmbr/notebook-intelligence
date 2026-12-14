@@ -135,8 +135,11 @@ class NBIConfig:
         invalidate_protected_paths_cache()
 
     def stored_secret_values(self) -> list:
-        """Credential values kept in config.json and mcp.json, for redacting
-        shell output (see ``util.set_stored_secret_provider``). Each layer is
+        """Credential values kept in config.json and mcp.json.
+
+        The extension registers ``util.set_stored_secret_provider`` with a
+        callable that also resolves provider ``secret`` property ids from live
+        models; this walk is the same files without that lookup. Each layer is
         read on its own: the merged ``mcp`` keeps only the user's servers when
         that file defines any, which would drop the administrator's tokens."""
         return collect_stored_secrets(
