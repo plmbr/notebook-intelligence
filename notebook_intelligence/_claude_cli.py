@@ -98,6 +98,7 @@ def claude_cli_argv(tail: list[str]) -> list[str]:
         )
     return [cli, *tail]
 
+
 # Shortest explicit secret still scrubbed from CLI error text.
 _SECRET_ARG_MIN_LEN = 4
 

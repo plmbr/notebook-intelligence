@@ -46,6 +46,14 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _scrubbed_traceback() -> str:
+    """The current exception's traceback as text, run through the redactor.
+
+    Its last line is the raw ``str(e)``, which SDK and proxy errors can fill
+    with a credential, so it is logged in place of ``exc_info=True``."""
+    return redact_env_secrets(traceback.format_exc())
+
+
 def _extract_text_from_content(content) -> str:
     if isinstance(content, list):
         return "\n".join(block["text"] for block in content if isinstance(block, dict) and block.get("type") == "text")
@@ -1112,7 +1120,10 @@ def warn_inline_completion_model_unavailable_once() -> None:
     if _inline_model_construction_warned:
         return
     _inline_model_construction_warned = True
-    log.warning("Could not create the Claude inline completion model", exc_info=True)
+    log.warning(
+        "Could not create the Claude inline completion model: %s",
+        _scrubbed_traceback(),
+    )
 
 
 _AUTH_SCHEME_WORDS = frozenset({"bearer", "basic", "token"})
@@ -1197,7 +1208,10 @@ def _client_can_authenticate(client: Any) -> bool:
     except TypeError:
         return False
     except Exception:
-        log.debug("Anthropic header validation failed unexpectedly", exc_info=True)
+        log.debug(
+            "Anthropic header validation failed unexpectedly: %s",
+            _scrubbed_traceback(),
+        )
         return True
     # Read the auth headers off the mapping the validator just accepted, not
     # off ``auth_headers``, which covers only the SDK's own two attributes: a
@@ -2916,11 +2930,9 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
             if isinstance(result, str) and result:
                 response.stream(MarkdownData(trans.__("**Claude agent error:** %1", redact_env_secrets(result))))
         except Exception as e:
-            # The traceback ends with the raw `str(e)`, so it is scrubbed too
-            # rather than attached with `exc_info`.
             log.error(
                 "Error while handling Claude chat request: %s",
-                redact_env_secrets(traceback.format_exc()),
+                _scrubbed_traceback(),
             )
             try:
                 response.stream(MarkdownData(trans.__("**Error:** %1", redact_env_secrets(str(e)))))

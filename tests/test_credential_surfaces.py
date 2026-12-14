@@ -584,6 +584,14 @@ class TestCliErrorScrubbing:
         assert "pw1234567" not in str(caught.value)
         assert "4567" not in str(caught.value)
 
+    def test_an_authorization_value_is_scrubbed_under_any_name(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._manager(tmp_path, monkeypatch, b"rejected Bearer s3cr3tvalue")
+        with pytest.raises(ValueError) as caught:
+            self._add(manager, headers={"X-Custom": "Bearer s3cr3tvalue"})
+        assert "s3cr3tvalue" not in str(caught.value)
+
     def test_values_that_are_not_credentials_stay_readable(
         self, tmp_path, monkeypatch
     ):
@@ -676,4 +684,19 @@ class TestClaudeChatErrorScrubbing:
         with caplog.at_level("ERROR"):
             self._stream(participant)
         assert "Error while handling Claude chat request" in caplog.text
+        assert "proxy-master-key-0042" not in caplog.text
+
+    def test_the_inline_model_warning_does_not_keep_the_raw_error(
+        self, monkeypatch, caplog
+    ):
+        from notebook_intelligence import claude as claude_mod
+
+        monkeypatch.setenv("PROXY_API_KEY", "proxy-master-key-0042")
+        monkeypatch.setattr(claude_mod, "_inline_model_construction_warned", False)
+        with caplog.at_level("WARNING"):
+            try:
+                raise RuntimeError("401 Received API Key = proxy-master-key-0042")
+            except RuntimeError:
+                claude_mod.warn_inline_completion_model_unavailable_once()
+        assert "Could not create the Claude inline completion model" in caplog.text
         assert "proxy-master-key-0042" not in caplog.text

@@ -564,15 +564,21 @@ def credential_parts(value: Any) -> list:
     return parts
 
 
+_AUTH_SCHEME_VALUE = re.compile(r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE)
+
+
 def mcp_secret_values(*maps: Any) -> list:
     """Every credential value in ``env`` and ``headers`` maps, for scrubbing
-    text that may echo them. Only entries that look like credentials count, so
-    ``production`` and ``application/json`` stay readable in an error."""
+    text that may echo them. An entry counts when its name or value looks like
+    a credential, or when the value is an authorization such as ``Bearer abc``
+    under any name, so ``production`` and ``application/json`` stay readable in
+    an error."""
     return [
         part
         for values in maps
         if isinstance(values, dict)
         for key, value in values.items()
         if _is_credential(key, value)
+        or (isinstance(value, str) and _AUTH_SCHEME_VALUE.match(value))
         for part in credential_parts(value)
     ]
