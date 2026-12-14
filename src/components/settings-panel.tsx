@@ -697,6 +697,34 @@ function SettingsPanelComponentGeneral(props: any) {
     }
   };
 
+  // Picking another model of the same provider. Its properties come from the
+  // capabilities, which are refetched after each save, rather than staying
+  // those of the previous model: the old list would be posted under the new
+  // model's id, and a masked key in it would be resolved against the new
+  // model's (usually empty) value and saved as empty.
+  const selectModel = (
+    modelId: string,
+    modelType: 'chat' | 'inline-completion'
+  ) => {
+    const models =
+      modelType === 'chat'
+        ? nbiConfig.chatModels
+        : nbiConfig.inlineCompletionModels;
+    const providerId =
+      modelType === 'chat' ? chatModelProvider : inlineCompletionModelProvider;
+    const model = models.find(
+      (candidate: any) =>
+        candidate.provider === providerId && candidate.id === modelId
+    );
+    if (modelType === 'chat') {
+      setChatModel(modelId);
+      setChatModelProperties(model?.properties ?? []);
+    } else {
+      setInlineCompletionModel(modelId);
+      setInlineCompletionModelProperties(model?.properties ?? []);
+    }
+  };
+
   const onModelPropertyChange = (
     modelType: 'chat' | 'inline-completion',
     propertyId: string,
@@ -857,7 +885,7 @@ function SettingsPanelComponentGeneral(props: any) {
                               value={chatModel}
                               disabled={settingLocks.chat_model_id.locked}
                               onChange={event =>
-                                setChatModel(event.target.value)
+                                selectModel(event.target.value, 'chat')
                               }
                             >
                               {chatModels.map((model: any, index: number) => (
@@ -980,7 +1008,7 @@ function SettingsPanelComponentGeneral(props: any) {
                           settingLocks.inline_completion_model_id.locked
                         }
                         onChange={event =>
-                          setInlineCompletionModel(event.target.value)
+                          selectModel(event.target.value, 'inline-completion')
                         }
                       >
                         {inlineCompletionModels.map(
