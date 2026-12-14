@@ -18,9 +18,9 @@ settings panel can show them again before anything is stored for that model.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Iterable, Optional
 
-from notebook_intelligence.util import _SECRET_ENV_NAME_PATTERNS
 
 SECRET_MASK = "********"
 
@@ -259,10 +259,27 @@ def restore_masked_model_properties(
 
 
 # MCP server entries carry credentials in two maps: stdio ``env`` and remote
-# ``headers``. Names are matched case-insensitively with ``-`` read as ``_``,
-# using the shell-output redactor's list plus the bare words an MCP config
-# tends to use (``X-Api-Key``, ``MY_KEY``).
-_MCP_SECRET_NAME_PATTERNS = (*_SECRET_ENV_NAME_PATTERNS, "KEY", "PASS")
+# ``headers``. A name is split into words (on ``_``, ``-`` and camelCase) and
+# read as a credential when one of them is a credential word (``X-Api-Key``,
+# ``MY_KEY``, ``GITHUB_PAT``), so ``KEYBOARD_LAYOUT`` and ``GIT_AUTHOR_NAME``
+# are not. A name that ends in a word for a place or a label holds a location,
+# not the credential (``TOKEN_FILE``, ``AUTH_URL``), and a few names are known
+# to hold a file path. A value carrying a password in its URL is a credential
+# whatever its name (``DATABASE_URL``).
+_MCP_SECRET_WORDS = frozenset(
+    {
+        "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD",
+        "PASSPHRASE", "PASS", "KEY", "APIKEY", "ACCESSKEY", "SECRETKEY",
+        "PRIVATEKEY", "APITOKEN", "AUTH", "AUTHORIZATION", "OAUTH",
+        "CREDENTIAL", "CREDENTIALS", "BEARER", "COOKIE", "JWT", "DSN", "PAT",
+    }
+)
+_MCP_SECRET_WORD_PAIRS = frozenset({("CONNECTION", "STRING")})
+_MCP_LOCATION_WORDS = frozenset(
+    {"PATH", "FILE", "DIR", "DIRECTORY", "URL", "URI", "ENDPOINT", "HOST", "NAME"}
+)
+_MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
+_URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@")
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 # Where a server's credentials are sent. A mask stands for a stored value only
 # while these, and the server's non-credential ``env`` entries, are unchanged:
@@ -271,9 +288,28 @@ _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 _MCP_DESTINATION_FIELDS = ("url", "command", "args")
 
 
+def _name_words(name: Any) -> list:
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name))
+    return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.upper()) if word]
+
+
 def _is_secret_name(name: Any) -> bool:
-    upper = str(name).upper().replace("-", "_")
-    return any(pattern in upper for pattern in _MCP_SECRET_NAME_PATTERNS)
+    words = _name_words(name)
+    if not words or "_".join(words) in _MCP_PATH_VALUED_NAMES:
+        return False
+    if words[-1] in _MCP_LOCATION_WORDS:
+        return False
+    return any(word in _MCP_SECRET_WORDS for word in words) or any(
+        pair in _MCP_SECRET_WORD_PAIRS for pair in zip(words, words[1:])
+    )
+
+
+def _is_credential(name: Any, value: Any) -> bool:
+    """Whether the entry holds a credential, by its name or by a URL with a
+    password in its value."""
+    return _is_secret_name(name) or (
+        isinstance(value, str) and bool(_URL_WITH_PASSWORD.match(value))
+    )
 
 
 def _mcp_servers(config: Any) -> dict:
@@ -308,7 +344,7 @@ def mask_mcp_config(config: Any) -> Any:
             values = server.get(field)
             if isinstance(values, dict):
                 for key, value in values.items():
-                    if _is_secret_name(key):
+                    if _is_credential(key, value):
                         values[key] = mask_secret(value)
     return result
 
@@ -391,7 +427,11 @@ def _plain_env(server: dict) -> dict:
     env = server.get("env")
     if not isinstance(env, dict):
         return {}
-    return {key: value for key, value in env.items() if not _is_secret_name(key)}
+    return {
+        key: value
+        for key, value in env.items()
+        if not _is_credential(key, value) and _mask_edit(key, value) is None
+    }
 
 
 def _same_mcp_destination(posted: dict, stored: dict) -> bool:
