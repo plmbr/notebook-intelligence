@@ -2,6 +2,7 @@
 
 """MCP credentials must not reach the browser or the workspace in clear text."""
 
+import copy
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -13,6 +14,7 @@ from notebook_intelligence.claude_mcp_manager import ClaudeMCPServer
 from notebook_intelligence.credential_mask import (
     SECRET_MASK,
     UnresolvedMaskError,
+    has_masked_mcp_values,
     mask_mcp_config,
     restore_masked_mcp_config,
 )
@@ -126,6 +128,58 @@ class TestMcpEditorMask:
             restore_masked_mcp_config(mask_mcp_config(MCP), stored)
         assert "remote.headers.Authorization" in caught.value.names
 
+    def _posted_token(self, value, server="local", key="GITHUB_TOKEN"):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"][server]["env"][key] = value
+        return posted
+
+    @pytest.mark.parametrize(
+        "edited, saved",
+        [
+            (f"{SECRET_MASK}ghp-new-9", "ghp-new-9"),
+            (f"ghp-new-9{SECRET_MASK}", "ghp-new-9"),
+            (f"***{'ghp-new-9'}*****", "ghp-new-9"),
+        ],
+    )
+    def test_text_typed_beside_the_mask_replaces_it(self, edited, saved):
+        posted = self._posted_token(edited)
+        assert has_masked_mcp_values(posted)
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == saved
+
+    @pytest.mark.parametrize("edited", ["*", "****", SECRET_MASK[:-1], "*" * 12])
+    def test_part_of_the_mask_left_behind_keeps_the_stored_value(self, edited):
+        posted = self._posted_token(edited)
+        assert has_masked_mcp_values(posted)
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    def test_part_of_the_mask_with_nothing_stored_is_refused(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["renamed"] = posted["mcpServers"].pop("local")
+        posted["mcpServers"]["renamed"]["env"]["GITHUB_TOKEN"] = "***"
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, MCP)
+        assert caught.value.names == ["renamed.env.GITHUB_TOKEN"]
+
+    def test_a_typed_value_is_kept_when_the_destination_changed(self):
+        posted = self._posted_token(f"{SECRET_MASK}ghp-new-9")
+        posted["mcpServers"]["local"]["command"] = "other-tool"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-new-9"
+
+    def test_asterisks_in_a_plain_value_are_not_a_mask(self):
+        posted = copy.deepcopy(MCP)
+        posted["mcpServers"]["local"]["env"]["LOG_FILTER"] = "***"
+        assert not has_masked_mcp_values(posted)
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["LOG_FILTER"] == "***"
+
+    def test_a_plain_value_is_not_a_mask(self):
+        posted = copy.deepcopy(MCP)
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = "ghp-plain-1"
+        assert not has_masked_mcp_values(posted)
+
     def test_non_server_documents_pass_through(self):
         assert mask_mcp_config({}) == {}
         assert restore_masked_mcp_config({"mcpServers": {}}, None) == {"mcpServers": {}}
@@ -188,6 +242,26 @@ class TestMcpConfigHandler:
         assert "renamed.headers.Authorization" in message
         assert "Enter the real value" in message
         assert not config.saved
+
+    def test_a_token_pasted_beside_the_mask_is_saved_without_the_asterisks(self, config):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = f"{SECRET_MASK}ghp-new-9"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        assert config.saved
+        saved = config.user_mcp["mcpServers"]["local"]["env"]
+        assert saved["GITHUB_TOKEN"] == "ghp-new-9"
+        assert config.user_mcp["mcpServers"]["remote"] == MCP["mcpServers"]["remote"]
+
+    def test_part_of_the_mask_left_in_the_editor_keeps_the_stored_token(self, config):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["remote"]["headers"]["Authorization"] = "*"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        assert config.saved
+        assert config.user_mcp == MCP
 
     def test_a_changed_destination_is_a_400_that_leads_with_the_instruction(self, config):
         posted = mask_mcp_config(MCP)
