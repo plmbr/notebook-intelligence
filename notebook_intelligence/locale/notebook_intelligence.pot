@@ -1162,6 +1162,14 @@ msgstr ""
 msgid "Enter a plugin name or the plugin@marketplace shorthand."
 msgstr ""
 
+#: notebook_intelligence/extension.py
+msgid "Enter the masked values again: the URL, command or environment of %1 changed."
+msgstr ""
+
+#: notebook_intelligence/extension.py
+msgid "Enter the real value; these masked values have nothing saved to keep: %1."
+msgstr ""
+
 #: notebook_intelligence/claude.py
 msgid "Entered plan mode"
 msgstr ""

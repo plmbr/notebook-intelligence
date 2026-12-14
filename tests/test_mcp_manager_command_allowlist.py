@@ -159,6 +159,7 @@ class TestMCPConfigFileHandlerPreValidation:
         class FakeConfig:
             def __init__(self):
                 self.user_mcp = None
+                self.mcp = {}
 
             def save(self):
                 save_called.append(True)
@@ -206,6 +207,7 @@ class TestMCPConfigFileHandlerPreValidation:
         class FakeConfig:
             def __init__(self):
                 self.user_mcp = None
+                self.mcp = {}
 
             def save(self):
                 save_called.append(True)
