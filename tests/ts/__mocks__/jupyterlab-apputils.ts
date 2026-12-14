@@ -13,7 +13,13 @@ export const Notification = {
   success: jest.fn()
 };
 
-export class ReactWidget {}
+// A node and the lifecycle hooks a subclass calls `super` on, so a widget's
+// own overrides can be driven without Lumino.
+export class ReactWidget {
+  node = document.createElement('div');
+  protected onBeforeHide(_msg: unknown): void {}
+  protected onBeforeDetach(_msg: unknown): void {}
+}
 
 // Dialog.Renderer is what src/i18n.ts extends for right-to-left dialogs;
 // each part renders as a bare element.
