@@ -78,7 +78,8 @@ class TestCredentialNames:
             "GOOGLE_APPLICATION_CREDENTIALS", "TOKEN_FILE", "SSH_KEY_PATH",
             "PASSWORD_FILE", "AUTH_URL", "X-Tenant", "LOG_LEVEL", "HTTPS_PROXY",
             "GITHUB_HOST", "PATH", "PWD", "DATABASE_URL", "TOKENIZERS_PARALLELISM",
-            "SECRETARY", "OLDPWD",
+            "SECRETARY", "OLDPWD", "SSH_AUTH_SOCK", "GPG_AGENT_SOCKET",
+            "TOKEN_TYPE", "AUTH_TYPE",
         ],
     )
     def test_other_names_are_left_readable(self, name):
