@@ -276,6 +276,223 @@ describe('Claude and ACP key edits', () => {
   );
 });
 
+describe('Base URL changes', () => {
+  const unlocked = { locked: false, value: '' };
+
+  function setAgentCapabilities() {
+    NBIAPI.config.capabilities = {
+      nbi_user_config_dir: '/home/user/.jupyter/nbi',
+      llm_providers: [],
+      chat_models: [],
+      inline_completion_models: [],
+      claude_settings: {
+        enabled: true,
+        api_key: SECRET_MASK,
+        base_url: 'https://old.example',
+        chat_model: '',
+        inline_completion_model: '',
+        tools: [],
+        setting_sources: []
+      },
+      acp_settings: {
+        enabled: true,
+        api_key: SECRET_MASK,
+        base_url: 'https://old.example',
+        agent: 'codex'
+      },
+      feature_policies: new Proxy(
+        {},
+        { get: () => ({ enabled: true, locked: false }) }
+      ),
+      setting_locks: new Proxy({}, { get: () => unlocked })
+    };
+  }
+
+  const cases = [
+    ['claude', 'chat-model-id-input', 'claude_settings'],
+    ['acp', 'acp-base-url-input', 'acp_settings']
+  ];
+
+  async function renderAgent(tabId: string, baseUrlName: string) {
+    setAgentCapabilities();
+    const setConfig = jest
+      .spyOn(NBIAPI, 'setConfig')
+      .mockResolvedValue(undefined);
+    const tab = SETTINGS_TABS.find(candidate => candidate.id === tabId)!;
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        tab.render({
+          onSave: () => undefined,
+          onEditMCPConfigClicked: () => undefined
+        } as any)
+      ));
+    });
+    const baseUrl = container.querySelector(
+      `input[name="${baseUrlName}"][type="text"]`
+    ) as HTMLInputElement;
+    const key = container.querySelector(
+      'input[type="password"]'
+    ) as HTMLInputElement;
+    setConfig.mockClear();
+    return { setConfig, baseUrl, key };
+  }
+
+  it.each(cases)(
+    'the %s key is cleared with a changed Base URL, once it is committed',
+    async (tabId, baseUrlName, settingsKey) => {
+      const { setConfig, baseUrl, key } = await renderAgent(tabId, baseUrlName);
+
+      await act(async () => {
+        fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+      });
+      expect(setConfig).not.toHaveBeenCalled();
+      expect(key.value).toBe(SECRET_MASK);
+
+      await act(async () => {
+        fireEvent.blur(baseUrl);
+      });
+      const saved = setConfig.mock.calls.map(([config]) => config[settingsKey]);
+      expect(saved.length).toBeGreaterThan(0);
+      for (const settings of saved) {
+        expect(settings.base_url).toBe('https://new.example');
+        expect(settings.api_key).toBe('');
+      }
+      expect(key.value).toBe('');
+      setConfig.mockRestore();
+    }
+  );
+
+  it.each(cases)(
+    'the %s key is kept when the Base URL is edited back to what it was',
+    async (tabId, baseUrlName) => {
+      const { setConfig, baseUrl, key } = await renderAgent(tabId, baseUrlName);
+
+      await act(async () => {
+        fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+        fireEvent.change(baseUrl, { target: { value: 'https://old.example' } });
+        fireEvent.blur(baseUrl);
+      });
+
+      expect(setConfig).not.toHaveBeenCalled();
+      expect(key.value).toBe(SECRET_MASK);
+      setConfig.mockRestore();
+    }
+  );
+
+  it.each(cases)(
+    'the %s key is kept when a typed key goes with a new Base URL',
+    async (tabId, baseUrlName, settingsKey) => {
+      const { setConfig, baseUrl, key } = await renderAgent(tabId, baseUrlName);
+
+      await act(async () => {
+        fireEvent.change(key, { target: { value: 'sk-typed' } });
+        fireEvent.blur(key);
+      });
+      await act(async () => {
+        fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+        fireEvent.blur(baseUrl);
+      });
+
+      const last = setConfig.mock.calls[setConfig.mock.calls.length - 1][0];
+      expect(last[settingsKey].api_key).toBe('sk-typed');
+      expect(last[settingsKey].base_url).toBe('https://new.example');
+      setConfig.mockRestore();
+    }
+  );
+});
+
+describe('General tab Base URL', () => {
+  let setConfig: jest.SpyInstance;
+
+  beforeEach(() => {
+    setCapabilities();
+    for (const list of [
+      NBIAPI.config.capabilities.chat_models,
+      NBIAPI.config.capabilities.inline_completion_models
+    ]) {
+      for (const model of list) {
+        model.properties.push({
+          id: 'base_url',
+          name: 'Base URL',
+          description: 'Base URL',
+          value: 'https://old.example',
+          optional: true,
+          secret: false
+        });
+      }
+    }
+    setConfig = jest.spyOn(NBIAPI, 'setConfig').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    setConfig.mockRestore();
+  });
+
+  async function renderGeneral() {
+    const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(general.render({ onSave: () => undefined })));
+    });
+    setConfig.mockClear();
+    const inputs = Array.from(container.querySelectorAll('input'));
+    return {
+      key: container.querySelector(
+        'input[type="password"]'
+      ) as HTMLInputElement,
+      baseUrl: inputs.find(
+        input => input.value === 'https://old.example'
+      ) as HTMLInputElement
+    };
+  }
+
+  const chatProps = () =>
+    setConfig.mock.calls.map(([config]) => config.chat_model.properties);
+
+  it('holds a changed Base URL back until the field loses focus', async () => {
+    const { baseUrl } = await renderGeneral();
+
+    await act(async () => {
+      fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+    });
+    expect(setConfig).not.toHaveBeenCalled();
+  });
+
+  it('clears the masked key together with a committed Base URL change', async () => {
+    const { baseUrl, key } = await renderGeneral();
+
+    await act(async () => {
+      fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+      fireEvent.blur(baseUrl);
+    });
+
+    const saved = chatProps();
+    expect(saved.length).toBeGreaterThan(0);
+    for (const properties of saved) {
+      expect(properties).toEqual([
+        { id: 'api_key', value: '' },
+        { id: 'model_id', value: 'gpt' },
+        { id: 'base_url', value: 'https://new.example' }
+      ]);
+    }
+    expect(key.value).toBe('');
+  });
+
+  it('keeps the masked key when the Base URL is committed unchanged', async () => {
+    const { baseUrl, key } = await renderGeneral();
+
+    await act(async () => {
+      fireEvent.change(baseUrl, { target: { value: 'https://new.example' } });
+      fireEvent.change(baseUrl, { target: { value: 'https://old.example' } });
+      fireEvent.blur(baseUrl);
+    });
+
+    expect(setConfig).not.toHaveBeenCalled();
+    expect(key.value).toBe(SECRET_MASK);
+  });
+});
+
 describe('General tab model change', () => {
   const EXT = 'ext-provider';
 

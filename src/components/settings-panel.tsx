@@ -148,27 +148,33 @@ function selectMask(event: React.FocusEvent<HTMLInputElement>): void {
 }
 
 /**
- * A key input that keeps what is typed to itself and hands it over when the
- * field loses focus, or on Enter. Every change in the panel auto-saves, and
- * the server only keeps a stored key for the mask. A key replaced by a stray
- * keystroke could then not be recovered: undo puts the mask back in the field,
- * but the key it stood for is already gone. Held back like this, undo (or
- * Escape) returns to the saved key and nothing is posted.
+ * An input that keeps what is typed to itself and hands it over when the
+ * field loses focus, or on Enter. Every change in the panel auto-saves, so a
+ * field read as it is typed would save each keystroke.
+ *
+ * For a key (`secret`) that matters because the server only keeps a stored key
+ * for the mask. A key replaced by a stray keystroke could not be recovered:
+ * undo puts the mask back in the field, but the key it stood for is already
+ * gone. For a Base URL, a half-typed address would be saved, and would take the
+ * stored key with it (see `DESTINATION_PROPERTY_IDS`). Held back like this, undo (or
+ * Escape) returns to the saved value and nothing is posted.
  *
  * The edit is lost if the panel is closed while the field is still focused.
  * The panel saves through its parents' effects, which an unmounting field
  * cannot trigger.
  */
-function SecretInput(
+function DraftInput(
   props: Omit<
     React.InputHTMLAttributes<HTMLInputElement>,
     'value' | 'onChange' | 'type'
   > & {
     value: string;
     onCommit: (value: string) => void;
+    secret?: boolean;
   }
 ): JSX.Element {
-  const { value, onCommit, onBlur, onFocus, onKeyDown, ...rest } = props;
+  const { value, onCommit, secret, onBlur, onFocus, onKeyDown, ...rest } =
+    props;
   const [draft, setDraft] = useState(value);
   const edited = useRef(false);
 
@@ -194,14 +200,20 @@ function SecretInput(
   return (
     <input
       {...rest}
-      {...SECRET_INPUT_PROPS}
+      {...(secret ? SECRET_INPUT_PROPS : { type: 'text' })}
       value={draft}
       onChange={event => {
         edited.current = true;
-        setDraft(nextSecretValue(draft, event.target.value));
+        setDraft(
+          secret
+            ? nextSecretValue(draft, event.target.value)
+            : event.target.value
+        );
       }}
       onFocus={event => {
-        selectMask(event);
+        if (secret) {
+          selectMask(event);
+        }
         onFocus?.(event);
       }}
       onBlur={event => {
@@ -219,6 +231,19 @@ function SecretInput(
       }}
     />
   );
+}
+
+/**
+ * Property ids that say where a provider sends its key. A stored key must not
+ * follow a change to one of them: the server resolves the mask to empty when
+ * it changes (credential_mask.py), and the panel clears the field to match, so
+ * the empty key is visible rather than a mask that no longer stands for one.
+ */
+const DESTINATION_PROPERTY_IDS = new Set(['base_url']);
+
+/** Whether an edit moves a key's destination to a different address. */
+function destinationChanged(previous: string, next: string): boolean {
+  return previous.trim() !== next.trim();
 }
 
 /**
@@ -308,10 +333,11 @@ export function ModelPropertyField(props: {
           ? optionalLabel(trans, property.name)
           : property.name}
       </div>
-      {property.secret ? (
-        // The required-field error waits for the blur that hands the key over,
-        // so it does not show while the first characters are being typed.
-        <SecretInput
+      {property.secret || DESTINATION_PROPERTY_IDS.has(property.id) ? (
+        // The required-field error waits for the blur that hands the value
+        // over, so it does not show while the first characters are typed.
+        <DraftInput
+          secret={property.secret}
           name={inputName}
           placeholder={property.description}
           className="jp-mod-styled"
@@ -818,9 +844,20 @@ function SettingsPanelComponentGeneral(props: any) {
       modelType === 'chat'
         ? chatModelProperties
         : inlineCompletionModelProperties;
+    const changed = modelProperties.find(
+      (property: any) => property.id === propertyId
+    );
+    // A key stored for one address must not follow the model to another.
+    const clearKeys =
+      DESTINATION_PROPERTY_IDS.has(propertyId) &&
+      changed !== undefined &&
+      destinationChanged(changed.value ?? '', value);
     const updatedProperties = modelProperties.map((property: any) => {
       if (property.id === propertyId) {
         return { ...property, value };
+      }
+      if (clearKeys && property.secret && property.value === SECRET_MASK) {
+        return { ...property, value: '' };
       }
       return property;
     });
@@ -1844,6 +1881,15 @@ function SettingsPanelComponentClaude(props: any) {
   const [baseUrl, setBaseUrl] = useState(
     nbiConfig.claudeSettings.base_url ?? ''
   );
+
+  // A key stored for one address must not follow the panel to another: clear
+  // the field with the change, as the server does, so the empty key shows.
+  const onBaseUrlCommit = (value: string) => {
+    if (apiKey === SECRET_MASK && destinationChanged(baseUrl, value)) {
+      setApiKey('');
+    }
+    setBaseUrl(value);
+  };
   const [settingSources, setSettingSources] = useState(
     nbiConfig.claudeSettings.setting_sources ?? []
   );
@@ -2377,7 +2423,8 @@ function SettingsPanelComponentClaude(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <SecretInput
+                  <DraftInput
+                    secret
                     name="chat-model-id-input"
                     placeholder={
                       settingLocks.claude_api_key.locked
@@ -2396,7 +2443,7 @@ function SettingsPanelComponentClaude(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('Base URL'))}
                   </div>
-                  <input
+                  <DraftInput
                     name="chat-model-id-input"
                     placeholder={
                       settingLocks.claude_base_url.locked
@@ -2411,7 +2458,7 @@ function SettingsPanelComponentClaude(props: any) {
                       trans,
                       settingLocks.claude_base_url.locked
                     )}
-                    onChange={event => setBaseUrl(event.target.value)}
+                    onCommit={onBaseUrlCommit}
                   />
                 </div>
               </div>
@@ -2438,6 +2485,15 @@ function SettingsPanelComponentAcp(props: any) {
   );
   const [apiKey, setApiKey] = useState(nbiConfig.acpSettings.api_key ?? '');
   const [baseUrl, setBaseUrl] = useState(nbiConfig.acpSettings.base_url ?? '');
+
+  // A key stored for one address must not follow the panel to another: clear
+  // the field with the change, as the server does, so the empty key shows.
+  const onBaseUrlCommit = (value: string) => {
+    if (apiKey === SECRET_MASK && destinationChanged(baseUrl, value)) {
+      setApiKey('');
+    }
+    setBaseUrl(value);
+  };
   const [fullAccess, setFullAccess] = useState(
     nbiConfig.acpSettings.full_access === true
   );
@@ -2612,7 +2668,8 @@ function SettingsPanelComponentAcp(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <SecretInput
+                  <DraftInput
+                    secret
                     name="acp-api-key-input"
                     placeholder={
                       settingLocks.acp_api_key.locked
@@ -2631,7 +2688,7 @@ function SettingsPanelComponentAcp(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('Base URL'))}
                   </div>
-                  <input
+                  <DraftInput
                     name="acp-base-url-input"
                     placeholder={
                       settingLocks.acp_base_url.locked
@@ -2643,7 +2700,7 @@ function SettingsPanelComponentAcp(props: any) {
                     value={settingLocks.acp_base_url.locked ? '' : baseUrl}
                     disabled={settingLocks.acp_base_url.locked}
                     title={lockedTip(trans, settingLocks.acp_base_url.locked)}
-                    onChange={event => setBaseUrl(event.target.value)}
+                    onCommit={onBaseUrlCommit}
                   />
                 </div>
               </div>
