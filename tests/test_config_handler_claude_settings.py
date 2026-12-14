@@ -40,6 +40,9 @@ PANEL_PAYLOAD = {
     "show_turn_usage": False,
 }
 
+# A hand-written request that leaves the key out.
+WITHOUT_KEY = {k: v for k, v in PANEL_PAYLOAD.items() if k != "api_key"}
+
 
 def _write_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -437,6 +440,25 @@ class TestApiKeyMaskRoundTrip:
 
         assert stored["api_key"] == ""
         assert stored["base_url"] == "https://new"
+
+    def test_claude_key_does_not_follow_a_new_base_url_posted_without_a_key(self, config):
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": "https://old"})
+
+        stored = _post(config, {"claude_settings": {
+            **WITHOUT_KEY, "base_url": "https://new"}})
+
+        assert stored["api_key"] == ""
+        assert stored["base_url"] == "https://new"
+
+    def test_claude_key_stays_when_a_post_without_a_key_keeps_the_address(self, config):
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": "https://old"})
+
+        stored = _post(config, {"claude_settings": {
+            **WITHOUT_KEY, "base_url": "https://old"}})
+
+        assert stored["api_key"] == "sk-real"
 
     def test_claude_key_is_kept_with_the_same_base_url(self, config):
         from notebook_intelligence.credential_mask import SECRET_MASK

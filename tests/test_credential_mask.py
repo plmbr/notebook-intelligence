@@ -189,6 +189,49 @@ class TestRestore:
             {"api_key": SECRET_MASK}, {"api_key": "sk-real", "base_url": "https://old"}
         ) == {"api_key": "sk-real"}
 
+    def test_a_changed_base_url_without_a_key_clears_the_key(self):
+        # A merge onto the stored settings would otherwise bring the stored key
+        # along to the new address.
+        assert restore_masked_api_key(
+            {"base_url": "https://new"},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"base_url": "https://new", "api_key": ""}
+
+    def test_a_post_without_a_key_or_a_changed_address_is_left_alone(self):
+        stored = {"api_key": "sk-real", "base_url": "https://old"}
+        assert restore_masked_api_key({"enabled": True}, stored) == {"enabled": True}
+        assert restore_masked_api_key(
+            {"base_url": "https://old"}, stored
+        ) == {"base_url": "https://old"}
+
+    def test_a_changed_base_url_without_a_key_property_clears_the_secret(self):
+        live = [
+            SimpleNamespace(id="api_key", value="sk-live", secret=True),
+            SimpleNamespace(id="base_url", value="https://old", secret=False),
+        ]
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "base_url", "value": "https://new"}],
+        }
+        restored = restore_masked_model_properties(posted, None, live)
+        assert restored["properties"] == [
+            {"id": "base_url", "value": "https://new"},
+            {"id": "api_key", "value": ""},
+        ]
+
+    def test_an_unchanged_address_adds_no_key_property(self):
+        live = [
+            SimpleNamespace(id="api_key", value="sk-live", secret=True),
+            SimpleNamespace(id="base_url", value="https://old", secret=False),
+        ]
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "base_url", "value": "https://old"}],
+        }
+        assert restore_masked_model_properties(posted, None, live) == posted
+
     def test_a_typed_key_is_kept_with_a_changed_base_url(self):
         assert restore_masked_api_key(
             {"api_key": "sk-typed", "base_url": "https://new"},
