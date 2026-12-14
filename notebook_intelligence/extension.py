@@ -1572,7 +1572,7 @@ class MCPConfigFileHandler(APIHandler):
                 # The server now points somewhere else; its masks would carry
                 # the stored credential to the new destination.
                 message = trans.__(
-                    "Enter the masked values again: the URL or command of %1 changed.",
+                    "Enter the masked values again: the URL, command or environment of %1 changed.",
                     ", ".join(exc.moved),
                 )
             else:

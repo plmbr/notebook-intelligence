@@ -261,8 +261,9 @@ def restore_masked_model_properties(
 _MCP_SECRET_NAME_PATTERNS = (*_SECRET_ENV_NAME_PATTERNS, "KEY", "PASS")
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 # Where a server's credentials are sent. A mask stands for a stored value only
-# while these are unchanged: restoring it onto a new URL or command would hand
-# the stored credential to a different destination.
+# while these, and the server's non-credential ``env`` entries, are unchanged:
+# restoring it onto a new URL or command, or a new host or proxy in the
+# environment, would hand the stored credential to a different destination.
 _MCP_DESTINATION_FIELDS = ("url", "command", "args")
 
 
@@ -367,9 +368,9 @@ def has_masked_mcp_values(config: Any) -> bool:
 class UnresolvedMaskError(ValueError):
     """A posted mask cannot be restored. ``names`` lists each as
     ``server.field.key`` so the handler can word the message in the user's
-    language. ``moved`` lists the servers whose ``url``, ``command`` or
-    ``args`` changed, whose masks are refused so the stored credential does
-    not follow the edit to a new destination."""
+    language. ``moved`` lists the servers whose ``url``, ``command``, ``args``
+    or non-credential ``env`` changed, whose masks are refused so the stored
+    credential does not follow the edit to a new destination."""
 
     def __init__(self, names: list, moved: Any = ()):
         super().__init__(
@@ -379,10 +380,20 @@ class UnresolvedMaskError(ValueError):
         self.moved = list(moved)
 
 
+def _plain_env(server: dict) -> dict:
+    """The ``env`` entries that are not credentials. They are shown and edited
+    in clear text, and a stdio server often takes its host or proxy from one
+    (``GITHUB_HOST``, ``*_BASE_URL``, ``HTTPS_PROXY``)."""
+    env = server.get("env")
+    if not isinstance(env, dict):
+        return {}
+    return {key: value for key, value in env.items() if not _is_secret_name(key)}
+
+
 def _same_mcp_destination(posted: dict, stored: dict) -> bool:
     return all(
         posted.get(field) == stored.get(field) for field in _MCP_DESTINATION_FIELDS
-    )
+    ) and _plain_env(posted) == _plain_env(stored)
 
 
 def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
@@ -392,8 +403,8 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     so the save is refused instead of persisting ``********`` as a
     credential, or sending a stored one somewhere new. That covers a mask
     with no stored value behind it (a renamed server, or a key added as the
-    mask) and a server whose ``url``, ``command`` or ``args`` changed in the
-    same save.
+    mask) and a server whose ``url``, ``command``, ``args`` or non-credential
+    ``env`` entries changed in the same save.
 
     A mask edited in the text editor is read like the Settings keys are: a
     run of asterisks left of it keeps the stored value, and text typed beside

@@ -118,9 +118,45 @@ class TestMcpEditorMask:
 
     def test_a_server_without_a_destination_change_keeps_its_other_edits(self):
         posted = mask_mcp_config(MCP)
-        posted["mcpServers"]["local"]["env"]["LOG_LEVEL"] = "quiet"
+        posted["mcpServers"]["remote"]["headers"]["X-Tenant"] = "other"
         restored = restore_masked_mcp_config(posted, MCP)
-        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-local-secret-1"
+        assert restored["mcpServers"]["remote"]["headers"]["Authorization"] == (
+            "Bearer tok-abcdef123456"
+        )
+        assert restored["mcpServers"]["remote"]["headers"]["X-Tenant"] == "other"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda env: env.__setitem__("LOG_LEVEL", "quiet"),
+            lambda env: env.__setitem__("HTTPS_PROXY", "http://proxy.example:3128"),
+            lambda env: env.__setitem__("GITHUB_HOST", "ghe.example"),
+            lambda env: env.pop("LOG_LEVEL"),
+        ],
+    )
+    def test_a_mask_is_refused_when_a_plain_env_value_changed(self, change):
+        posted = mask_mcp_config(MCP)
+        change(posted["mcpServers"]["local"]["env"])
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, MCP)
+        assert caught.value.moved == ["local"]
+
+    def test_a_credential_env_edit_is_not_a_destination_change(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"]["NEW_API_TOKEN"] = "added-token-7"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, MCP)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+        assert env["NEW_API_TOKEN"] == "added-token-7"
+
+    def test_a_typed_value_is_kept_when_a_plain_env_value_changed(self):
+        posted = mask_mcp_config(MCP)
+        env = posted["mcpServers"]["local"]["env"]
+        env["HTTPS_PROXY"] = "http://proxy.example:3128"
+        env["GITHUB_TOKEN"] = "ghp-new-value-22"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-new-value-22"
 
     def test_a_stored_server_that_is_not_a_dict_is_refused_cleanly(self):
         stored = {"mcpServers": {"remote": ["not", "a", "dict"]}}
@@ -241,6 +277,18 @@ class TestMcpConfigHandler:
         message = json.loads(handler.finish.call_args[0][0])["message"]
         assert "renamed.headers.Authorization" in message
         assert "Enter the real value" in message
+        assert not config.saved
+
+    def test_a_changed_proxy_is_a_400_and_nothing_is_saved(self, config):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = "http://proxy.example:3128"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        handler.set_status.assert_called_with(400)
+        message = json.loads(handler.finish.call_args[0][0])["message"]
+        assert message.startswith("Enter the masked values again")
+        assert "local" in message
         assert not config.saved
 
     def test_a_token_pasted_beside_the_mask_is_saved_without_the_asterisks(self, config):
