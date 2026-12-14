@@ -14,7 +14,6 @@ from notebook_intelligence.util import (
     invalidate_stored_secret_cache,
     register_protected_paths,
 )
-from notebook_intelligence.credential_mask import collect_stored_secrets
 from notebook_intelligence.feature_flags import (
     ACP_SETTINGS_OVERRIDES,
     CHAT_MODEL_OVERRIDES,
@@ -133,18 +132,6 @@ class NBIConfig:
         invalidate_stored_secret_cache()
         # The atomic write replaced the files, and with them their inodes.
         invalidate_protected_paths_cache()
-
-    def stored_secret_values(self) -> list:
-        """Credential values kept in config.json and mcp.json.
-
-        The extension registers ``util.set_stored_secret_provider`` with a
-        callable that also resolves provider ``secret`` property ids from live
-        models; this walk is the same files without that lookup. Each layer is
-        read on its own: the merged ``mcp`` keeps only the user's servers when
-        that file defines any, which would drop the administrator's tokens."""
-        return collect_stored_secrets(
-            [self.user_config, self.env_config], [self.env_mcp, self.user_mcp]
-        )
 
     def get(self, key, default=None):
         return self.user_config.get(key, self.env_config.get(key, default))

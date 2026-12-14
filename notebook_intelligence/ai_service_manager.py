@@ -24,6 +24,7 @@ from notebook_intelligence.mcp_manager import MCPManager
 from notebook_intelligence.rule_manager import RuleManager
 from notebook_intelligence.skill_manager import SkillManager
 from notebook_intelligence.skill_reconciler import SkillReconciler
+from notebook_intelligence.credential_mask import collect_stored_secrets, secret_property_ids
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, get_jupyter_root_dir
 
 log = logging.getLogger(__name__)
@@ -658,6 +659,29 @@ class AIServiceManager(Host):
             if model.id == model_id:
                 return list(model.properties)
         return []
+
+    def stored_secret_values_for_redaction(self) -> list:
+        """Credential values in config.json and mcp.json for shell-output scrubbing.
+
+        Stored model entries hold only property ids and values, so provider
+        ``secret`` flags come from the live models this manager already keeps.
+        """
+
+        def secret_ids(model_type: str, model_config: dict) -> frozenset:
+            return secret_property_ids(
+                self.get_model_properties(
+                    model_type,
+                    model_config.get("provider", ""),
+                    model_config.get("model", ""),
+                )
+            )
+
+        nbi = self.nbi_config
+        return collect_stored_secrets(
+            [nbi.user_config, nbi.env_config],
+            [nbi.env_mcp, nbi.user_mcp],
+            secret_ids_for_model=secret_ids,
+        )
 
     @property
     def chat_model_ids(self) -> list[ChatModel]:

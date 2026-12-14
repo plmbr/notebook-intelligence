@@ -650,6 +650,53 @@ class TestStoredSecretRedaction:
         set_stored_secret_provider(lambda: ["abc123"])
         assert redact_env_secrets("token abc123 here") == "token <redacted> here"
 
+    def test_the_manager_reports_each_mcp_layer_separately(self):
+        from notebook_intelligence.ai_service_manager import AIServiceManager
+
+        manager = AIServiceManager.__new__(AIServiceManager)
+        manager._nbi_config = SimpleNamespace(
+            user_config={},
+            env_config={},
+            env_mcp={"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}},
+            user_mcp={"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}},
+        )
+        manager.get_model_properties = lambda *args: []
+        values = manager.stored_secret_values_for_redaction()
+        assert {"admin-token-12345", "user-token-67890"} <= set(values)
+
+    def test_the_manager_scrubs_provider_secret_properties(self):
+        from notebook_intelligence.ai_service_manager import AIServiceManager
+        from notebook_intelligence.api import LLMProviderProperty
+
+        manager = AIServiceManager.__new__(AIServiceManager)
+        manager._nbi_config = SimpleNamespace(
+            user_config={
+                "chat_model": {
+                    "provider": "test",
+                    "model": "m",
+                    "properties": [
+                        {"id": "access_token", "value": "oauth-live-secret-42"}
+                    ],
+                }
+            },
+            env_config={},
+            env_mcp={},
+            user_mcp={},
+        )
+        manager.get_model_properties = lambda *_args: [
+            LLMProviderProperty(
+                id="access_token",
+                name="Access token",
+                description="token",
+                value="",
+                secret=True,
+            )
+        ]
+        set_stored_secret_provider(manager.stored_secret_values_for_redaction)
+        assert "oauth-live-secret-42" not in redact_env_secrets(
+            "leaked oauth-live-secret-42 in output"
+        )
+
     def test_a_failing_provider_does_not_break_redaction(self):
         def boom():
             raise RuntimeError("config unreadable")
@@ -890,18 +937,6 @@ class TestClaudeStreamErrorScrubbing:
         env_mcp = {"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}}
         user_mcp = {"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}}
         values = collect_stored_secrets([], [env_mcp, user_mcp])
-        assert {"admin-token-12345", "user-token-67890"} <= set(values)
-
-    def test_the_config_reports_the_environment_layer_mcp_secrets(self):
-        from notebook_intelligence.config import NBIConfig
-
-        config = SimpleNamespace(
-            user_config={},
-            env_config={},
-            env_mcp={"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}},
-            user_mcp={"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}},
-        )
-        values = NBIConfig.stored_secret_values(config)
         assert {"admin-token-12345", "user-token-67890"} <= set(values)
 
 
