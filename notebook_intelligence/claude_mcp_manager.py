@@ -32,6 +32,7 @@ from typing import Iterable, Literal, Optional
 from notebook_intelligence.credential_mask import (
     mask_mcp_server_credentials,
     mcp_secret_values,
+    url_passwords,
 )
 
 from notebook_intelligence._claude_cli import (
@@ -289,7 +290,11 @@ class ClaudeMCPManager:
 
         # env and header values can only travel as flags, so the CLI's error
         # text, which the handlers forward to the browser, is scrubbed of them.
-        secret_args = mcp_secret_values(env, headers)
+        # The URL and the arguments carry no names, but a password inside a URL
+        # (``https://user:pw@host``, ``--dsn=postgres://u:pw@db``) is one anywhere.
+        secret_args = mcp_secret_values(env, headers) + url_passwords(
+            command_or_url, *(args or [])
+        )
         async with self._write_lock:
             await self._run_cli(tail, secret_args=secret_args)
         srv = self.get_server(name, scope)
