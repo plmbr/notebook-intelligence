@@ -14,6 +14,7 @@ from notebook_intelligence.claude_mcp_manager import ClaudeMCPServer
 from notebook_intelligence.credential_mask import (
     SECRET_MASK,
     UnresolvedMaskError,
+    _is_secret_name,
     has_masked_mcp_values,
     mask_mcp_config,
     restore_masked_mcp_config,
@@ -53,6 +54,67 @@ class TestClaudeMcpWire:
 
     def test_internal_dict_keeps_the_values(self):
         assert self._server().to_dict()["headers"]["Authorization"] == "Bearer abc123"
+
+
+class TestCredentialNames:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Authorization", "X-Api-Key", "MY_KEY", "GITHUB_TOKEN", "apiKey",
+            "accessToken", "ADO_PAT", "GITHUB_PAT", "DB_PASS", "DB_PASSWORD",
+            "OAUTH_CLIENT_SECRET", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
+            "DB_CONNECTION_STRING", "MCP_SESSION_COOKIE",
+        ],
+    )
+    def test_credential_names_are_masked(self, name):
+        assert _is_secret_name(name)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "KEYBOARD_LAYOUT", "BYPASS_PROXY", "GIT_AUTHOR_NAME", "TOKENIZER_PATH",
+            "GOOGLE_APPLICATION_CREDENTIALS", "TOKEN_FILE", "SSH_KEY_PATH",
+            "PASSWORD_FILE", "AUTH_URL", "X-Tenant", "LOG_LEVEL", "HTTPS_PROXY",
+            "GITHUB_HOST", "PATH", "PWD", "DATABASE_URL",
+        ],
+    )
+    def test_other_names_are_left_readable(self, name):
+        assert not _is_secret_name(name)
+
+    def test_a_url_with_a_password_is_masked_whatever_its_name(self):
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {
+                        "DATABASE_URL": "postgres://app:pw-secret-1@db.example/main",
+                        "READ_ONLY_URL": "postgres://db.example/main",
+                        "KEYBOARD_LAYOUT": "dvorak",
+                    },
+                }
+            }
+        }
+        env = mask_mcp_config(config)["mcpServers"]["db"]["env"]
+        assert env == {
+            "DATABASE_URL": SECRET_MASK,
+            "READ_ONLY_URL": "postgres://db.example/main",
+            "KEYBOARD_LAYOUT": "dvorak",
+        }
+        assert restore_masked_mcp_config(mask_mcp_config(config), config) == config
+
+    def test_a_url_with_a_password_is_not_a_destination_change_when_masked(self):
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {"DATABASE_URL": "postgres://app:pw-secret-1@db.example/m"},
+                }
+            }
+        }
+        posted = mask_mcp_config(config)
+        posted["mcpServers"]["db"]["env"]["EXTRA"] = "x"
+        with pytest.raises(UnresolvedMaskError):
+            restore_masked_mcp_config(posted, config)
 
 
 class TestMcpEditorMask:
@@ -276,7 +338,10 @@ class TestMcpConfigHandler:
         handler.set_status.assert_called_with(400)
         message = json.loads(handler.finish.call_args[0][0])["message"]
         assert "renamed.headers.Authorization" in message
-        assert "Enter the real value" in message
+        # The instruction leads and the names follow, so JupyterLab's cut at
+        # 140 characters loses names, not the instruction.
+        assert message.startswith("Enter the real value")
+        assert message.index("renamed.headers.Authorization") < 80
         assert not config.saved
 
     def test_a_changed_proxy_is_a_400_and_nothing_is_saved(self, config):
