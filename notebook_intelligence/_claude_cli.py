@@ -170,7 +170,7 @@ def _scrub_error_text(
 ) -> str:
     """Scrub CLI error text of every credential this module knows about:
     injected env values, secret argv values, then the shared redactor (process
-    env and known token prefixes)."""
+    env, stored credentials, known token prefixes)."""
     out = _scrub_env_overrides(text, env_overrides)
     if secret_args:
         # These are values the caller marked as credentials, so the floor is
