@@ -145,6 +145,63 @@ describe('General tab auto-save', () => {
   });
 });
 
+describe('General tab key edits', () => {
+  let setConfig: jest.SpyInstance;
+
+  beforeEach(() => {
+    setCapabilities();
+    setConfig = jest.spyOn(NBIAPI, 'setConfig').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    setConfig.mockRestore();
+  });
+
+  async function renderGeneral() {
+    const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(general.render({ onSave: () => undefined })));
+    });
+    setConfig.mockClear();
+    return container.querySelector(
+      'input[type="password"]'
+    ) as HTMLInputElement;
+  }
+
+  const chatKeys = () =>
+    setConfig.mock.calls.map(
+      ([config]) =>
+        config.chat_model.properties.find((p: any) => p.id === 'api_key').value
+    );
+
+  it('posts nothing while a key is being typed, and the new key on blur', async () => {
+    const input = await renderGeneral();
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'sk-new' } });
+    });
+    expect(setConfig).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.blur(input);
+    });
+    expect(chatKeys()).toEqual(['sk-new']);
+  });
+
+  it('never posts a stray keystroke that was undone', async () => {
+    const input = await renderGeneral();
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'x' } });
+      fireEvent.change(input, { target: { value: SECRET_MASK } });
+      fireEvent.blur(input);
+    });
+
+    expect(setConfig).not.toHaveBeenCalled();
+  });
+});
+
 describe('General tab model change', () => {
   const EXT = 'ext-provider';
 
@@ -230,7 +287,11 @@ describe('General tab model change', () => {
 });
 
 describe('ModelPropertyField key edits', () => {
-  function renderKey(onChange: (value: string) => void, value = SECRET_MASK) {
+  function renderKey(
+    onChange: (value: string) => void,
+    value = SECRET_MASK,
+    optional = true
+  ) {
     const { container } = render(
       <ModelPropertyField
         property={{
@@ -238,7 +299,7 @@ describe('ModelPropertyField key edits', () => {
           name: 'API key',
           description: 'API key',
           value,
-          optional: true,
+          optional,
           secret: true
         }}
         inputName="chat-model-id-input"
@@ -253,6 +314,7 @@ describe('ModelPropertyField key edits', () => {
     const input = renderKey(onChange);
 
     fireEvent.change(input, { target: { value: `${SECRET_MASK}abc` } });
+    fireEvent.blur(input);
 
     expect(onChange).toHaveBeenCalledWith('abc');
   });
@@ -262,8 +324,10 @@ describe('ModelPropertyField key edits', () => {
     const input = renderKey(onChange);
 
     fireEvent.change(input, { target: { value: SECRET_MASK.slice(0, -1) } });
+    expect(input.value).toBe(SECRET_MASK);
+    fireEvent.blur(input);
 
-    expect(onChange).toHaveBeenCalledWith(SECRET_MASK);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('clears the key when the whole field is emptied', () => {
@@ -271,6 +335,7 @@ describe('ModelPropertyField key edits', () => {
     const input = renderKey(onChange);
 
     fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
 
     expect(onChange).toHaveBeenCalledWith('');
   });
@@ -280,8 +345,71 @@ describe('ModelPropertyField key edits', () => {
     const input = renderKey(onChange, '');
 
     fireEvent.change(input, { target: { value: 'sk-a*b' } });
+    fireEvent.blur(input);
 
     expect(onChange).toHaveBeenCalledWith('sk-a*b');
+  });
+
+  it('holds an edit back until the field loses focus', () => {
+    const onChange = jest.fn();
+    const input = renderKey(onChange);
+
+    fireEvent.change(input, { target: { value: 'x' } });
+
+    expect(input.value).toBe('x');
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.blur(input);
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('x');
+  });
+
+  it('saves on Enter', () => {
+    const onChange = jest.fn();
+    const input = renderKey(onChange);
+
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onChange).toHaveBeenCalledWith('x');
+  });
+
+  it('leaves the stored key alone when an accidental keystroke is undone', () => {
+    const onChange = jest.fn();
+    const input = renderKey(onChange);
+
+    fireEvent.change(input, { target: { value: 'x' } });
+    // Ctrl+Z puts the mask back in the field.
+    fireEvent.change(input, { target: { value: SECRET_MASK } });
+    fireEvent.blur(input);
+
+    expect(input.value).toBe(SECRET_MASK);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('restores the saved key on Escape', () => {
+    const onChange = jest.fn();
+    const input = renderKey(onChange);
+
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+
+    expect(input.value).toBe(SECRET_MASK);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('shows the required error once the key is handed over, not while typing', () => {
+    const input = renderKey(jest.fn(), '', false);
+    const row = input.parentElement!;
+
+    fireEvent.change(input, { target: { value: 'a' } });
+    expect(row.textContent).not.toContain('API key is required.');
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(row.textContent).toContain('API key is required.');
   });
 
   it('asks browsers and password managers to leave the field alone', () => {

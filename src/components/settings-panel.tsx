@@ -138,13 +138,87 @@ const SECRET_INPUT_PROPS = {
 
 /**
  * Select the mask when a key field gains focus, so the first keystroke or
- * paste replaces it. Without this, typing appends to the mask and saves
- * `********abc` as the key.
+ * paste replaces it instead of landing beside it. (`nextSecretValue` handles
+ * the cases where the selection is lost.)
  */
 function selectMask(event: React.FocusEvent<HTMLInputElement>): void {
   if (event.target.value === SECRET_MASK) {
     event.target.select();
   }
+}
+
+/**
+ * A key input that keeps what is typed to itself and hands it over when the
+ * field loses focus, or on Enter. Every change in the panel auto-saves, and
+ * the server only keeps a stored key for the mask. A key replaced by a stray
+ * keystroke could then not be recovered: undo puts the mask back in the field,
+ * but the key it stood for is already gone. Held back like this, undo (or
+ * Escape) returns to the saved key and nothing is posted.
+ *
+ * The edit is lost if the panel is closed while the field is still focused.
+ * The panel saves through its parents' effects, which an unmounting field
+ * cannot trigger.
+ */
+export function SecretInput(
+  props: Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    'value' | 'onChange' | 'type'
+  > & {
+    value: string;
+    onCommit: (value: string) => void;
+  }
+): JSX.Element {
+  const { value, onCommit, onBlur, onFocus, onKeyDown, ...rest } = props;
+  const [draft, setDraft] = useState(value);
+  const edited = useRef(false);
+
+  // Follow the saved value, unless an edit is in progress.
+  useEffect(() => {
+    if (!edited.current) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  const commit = () => {
+    if (!edited.current) {
+      return;
+    }
+    edited.current = false;
+    if (draft !== value) {
+      onCommit(draft);
+    } else {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <input
+      {...rest}
+      {...SECRET_INPUT_PROPS}
+      value={draft}
+      onChange={event => {
+        edited.current = true;
+        setDraft(nextSecretValue(draft, event.target.value));
+      }}
+      onFocus={event => {
+        selectMask(event);
+        onFocus?.(event);
+      }}
+      onBlur={event => {
+        commit();
+        onBlur?.(event);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter') {
+          commit();
+        } else if (event.key === 'Escape' && edited.current) {
+          edited.current = false;
+          setDraft(value);
+        }
+        onKeyDown?.(event);
+      }}
+    />
+  );
 }
 
 /**
@@ -234,25 +308,35 @@ export function ModelPropertyField(props: {
           ? optionalLabel(trans, property.name)
           : property.name}
       </div>
-      <input
-        name={inputName}
-        {...(property.secret ? SECRET_INPUT_PROPS : { type: 'text' })}
-        placeholder={property.description}
-        className="jp-mod-styled"
-        spellCheck={false}
-        value={property.value}
-        aria-invalid={showError ? true : undefined}
-        onChange={event => {
-          setTouched(true);
-          onChange(
-            property.secret
-              ? nextSecretValue(property.value, event.target.value)
-              : event.target.value
-          );
-        }}
-        onFocus={property.secret ? selectMask : undefined}
-        onBlur={() => setTouched(true)}
-      />
+      {property.secret ? (
+        // The required-field error waits for the blur that hands the key over,
+        // so it does not show while the first characters are being typed.
+        <SecretInput
+          name={inputName}
+          placeholder={property.description}
+          className="jp-mod-styled"
+          spellCheck={false}
+          value={property.value}
+          aria-invalid={showError ? true : undefined}
+          onCommit={onChange}
+          onBlur={() => setTouched(true)}
+        />
+      ) : (
+        <input
+          name={inputName}
+          type="text"
+          placeholder={property.description}
+          className="jp-mod-styled"
+          spellCheck={false}
+          value={property.value}
+          aria-invalid={showError ? true : undefined}
+          onChange={event => {
+            setTouched(true);
+            onChange(event.target.value);
+          }}
+          onBlur={() => setTouched(true)}
+        />
+      )}
       {showError && (
         <div className="nbi-form-field-error">
           {trans.__('%1 is required.', property.name)}
@@ -2293,9 +2377,8 @@ function SettingsPanelComponentClaude(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <input
+                  <SecretInput
                     name="chat-model-id-input"
-                    {...SECRET_INPUT_PROPS}
                     placeholder={
                       settingLocks.claude_api_key.locked
                         ? lockedByEnvironmentTip(trans, 'ANTHROPIC_API_KEY')
@@ -2306,10 +2389,7 @@ function SettingsPanelComponentClaude(props: any) {
                     value={settingLocks.claude_api_key.locked ? '' : apiKey}
                     disabled={settingLocks.claude_api_key.locked}
                     title={lockedTip(trans, settingLocks.claude_api_key.locked)}
-                    onFocus={selectMask}
-                    onChange={event =>
-                      setApiKey(nextSecretValue(apiKey, event.target.value))
-                    }
+                    onCommit={setApiKey}
                   />
                 </div>
                 <div className="form-field-row">
@@ -2532,9 +2612,8 @@ function SettingsPanelComponentAcp(props: any) {
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('API Key'))}
                   </div>
-                  <input
+                  <SecretInput
                     name="acp-api-key-input"
-                    {...SECRET_INPUT_PROPS}
                     placeholder={
                       settingLocks.acp_api_key.locked
                         ? lockedByEnvironmentTip(trans, 'OPENAI_API_KEY')
@@ -2545,10 +2624,7 @@ function SettingsPanelComponentAcp(props: any) {
                     value={settingLocks.acp_api_key.locked ? '' : apiKey}
                     disabled={settingLocks.acp_api_key.locked}
                     title={lockedTip(trans, settingLocks.acp_api_key.locked)}
-                    onFocus={selectMask}
-                    onChange={event =>
-                      setApiKey(nextSecretValue(apiKey, event.target.value))
-                    }
+                    onCommit={setApiKey}
                   />
                 </div>
                 <div className="form-field-row">
