@@ -3,6 +3,7 @@
 """A stored API key reaches the browser masked and survives a round trip."""
 
 import json
+from types import SimpleNamespace
 
 from notebook_intelligence.api import LLMProviderProperty
 from notebook_intelligence.credential_mask import (
@@ -152,7 +153,10 @@ class TestRestore:
         stored = {
             "provider": "openai-compatible",
             "model": "m",
-            "properties": [{"id": "api_key", "value": "sk-real"}],
+            "properties": [
+                {"id": "api_key", "value": "sk-real"},
+                {"id": "base_url", "value": "https://y"},
+            ],
         }
         posted = {
             "provider": "openai-compatible",
@@ -167,6 +171,79 @@ class TestRestore:
             {"id": "api_key", "value": "sk-real"},
             {"id": "base_url", "value": "https://y"},
         ]
+
+    def test_mask_with_a_changed_base_url_is_not_restored(self):
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK, "base_url": "https://new"},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"api_key": "", "base_url": "https://new"}
+
+    def test_mask_with_the_same_base_url_is_restored(self):
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK, "base_url": " https://old "},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"api_key": "sk-real", "base_url": " https://old "}
+
+    def test_a_base_url_the_post_leaves_out_is_not_a_change(self):
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK}, {"api_key": "sk-real", "base_url": "https://old"}
+        ) == {"api_key": "sk-real"}
+
+    def test_a_typed_key_is_kept_with_a_changed_base_url(self):
+        assert restore_masked_api_key(
+            {"api_key": "sk-typed", "base_url": "https://new"},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"api_key": "sk-typed", "base_url": "https://new"}
+
+    def test_the_address_is_compared_with_the_given_destination(self):
+        # An env override shows an address other than the stored one.
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK, "base_url": "https://env"},
+            {"api_key": "sk-real", "base_url": ""},
+            {"api_key": "sk-real", "base_url": "https://env"},
+        ) == {"api_key": "sk-real", "base_url": "https://env"}
+
+    def _model(self, *props):
+        return {
+            "provider": "openai-compatible",
+            "model": "m",
+            "properties": [{"id": i, "value": v} for i, v in props],
+        }
+
+    def test_model_mask_with_a_changed_base_url_is_not_restored(self):
+        restored = restore_masked_model_properties(
+            self._model(("api_key", SECRET_MASK), ("base_url", "https://new")),
+            self._model(("api_key", "sk-real"), ("base_url", "https://old")),
+        )
+        assert restored["properties"] == [
+            {"id": "api_key", "value": ""},
+            {"id": "base_url", "value": "https://new"},
+        ]
+
+    def test_model_mask_with_a_changed_base_url_from_the_live_model(self):
+        live = [
+            SimpleNamespace(id="api_key", value="sk-live", secret=True),
+            SimpleNamespace(id="base_url", value="https://old", secret=False),
+        ]
+        same = restore_masked_model_properties(
+            self._model(("api_key", SECRET_MASK), ("base_url", "https://old")),
+            None,
+            live,
+        )
+        moved = restore_masked_model_properties(
+            self._model(("api_key", SECRET_MASK), ("base_url", "https://new")),
+            None,
+            live,
+        )
+        assert same["properties"][0]["value"] == "sk-live"
+        assert moved["properties"][0]["value"] == ""
+
+    def test_a_typed_model_key_is_kept_with_a_changed_base_url(self):
+        restored = restore_masked_model_properties(
+            self._model(("api_key", "sk-typed"), ("base_url", "https://new")),
+            self._model(("api_key", "sk-real"), ("base_url", "https://old")),
+        )
+        assert restored["properties"][0]["value"] == "sk-typed"
 
     def test_model_mask_for_another_model_is_dropped(self):
         stored = {

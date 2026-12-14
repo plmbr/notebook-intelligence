@@ -386,9 +386,7 @@ class TestApiKeyMaskRoundTrip:
 
         assert _on_disk(config)["acp_settings"]["api_key"] == "sk-openai"
 
-    def test_model_property_key_survives_a_posted_mask(self, config):
-        from notebook_intelligence.credential_mask import SECRET_MASK
-
+    def _post_model_url(self, config, url, key):
         _store(config, chat_model={
             "provider": "openai-compatible",
             "model": "openai-compatible-chat-model",
@@ -402,10 +400,95 @@ class TestApiKeyMaskRoundTrip:
             "provider": "openai-compatible",
             "model": "openai-compatible-chat-model",
             "properties": [
-                {"id": "api_key", "value": SECRET_MASK},
-                {"id": "base_url", "value": "https://new"},
+                {"id": "api_key", "value": key},
+                {"id": "base_url", "value": url},
             ],
         }})
 
-        props = {p["id"]: p["value"] for p in _on_disk(config)["chat_model"]["properties"]}
-        assert props == {"api_key": "sk-real", "base_url": "https://new"}
+        return {p["id"]: p["value"] for p in _on_disk(config)["chat_model"]["properties"]}
+
+    def test_model_property_key_survives_a_posted_mask(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        props = self._post_model_url(config, "https://old", SECRET_MASK)
+
+        assert props == {"api_key": "sk-real", "base_url": "https://old"}
+
+    def test_model_property_key_does_not_follow_a_new_base_url(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        props = self._post_model_url(config, "https://new", SECRET_MASK)
+
+        assert props == {"api_key": "", "base_url": "https://new"}
+
+    def test_a_typed_model_key_is_kept_with_a_new_base_url(self, config):
+        props = self._post_model_url(config, "https://new", "sk-typed")
+
+        assert props == {"api_key": "sk-typed", "base_url": "https://new"}
+
+    def test_claude_key_does_not_follow_a_new_base_url(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": "https://old"})
+
+        stored = _post(config, {"claude_settings": {
+            **PANEL_PAYLOAD, "api_key": SECRET_MASK, "base_url": "https://new"}})
+
+        assert stored["api_key"] == ""
+        assert stored["base_url"] == "https://new"
+
+    def test_claude_key_is_kept_with_the_same_base_url(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": "https://old"})
+
+        stored = _post(config, {"claude_settings": {
+            **PANEL_PAYLOAD, "api_key": SECRET_MASK, "base_url": "https://old"}})
+
+        assert stored["api_key"] == "sk-real"
+
+    def test_claude_key_is_kept_when_the_base_url_is_locked_by_the_environment(self, config):
+        """The panel posts the address the environment sets, not the stored
+        one, so it is compared with the stored settings as the environment
+        shows them."""
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": ""})
+
+        stored = _post(
+            config,
+            {"claude_settings": {
+                **PANEL_PAYLOAD, "api_key": SECRET_MASK, "base_url": "https://env"}},
+            string_overrides={"claude_base_url": "https://env"},
+        )
+
+        assert stored["api_key"] == "sk-real"
+        assert stored["base_url"] == "https://env"
+
+    def test_acp_key_does_not_follow_a_new_base_url(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        _store(config, acp_settings={
+            "enabled": False, "api_key": "sk-openai", "base_url": "https://old"})
+
+        _post(config, {"acp_settings": {
+            "enabled": False, "api_key": SECRET_MASK, "base_url": "https://new"}})
+
+        assert _on_disk(config)["acp_settings"]["api_key"] == ""
+
+    def test_acp_key_is_kept_when_the_base_url_is_locked_by_the_environment(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        _store(config, acp_settings={"enabled": False, "api_key": "sk-openai"})
+
+        _post(
+            config,
+            {"acp_settings": {
+                "enabled": False, "api_key": SECRET_MASK, "base_url": "https://env"}},
+            string_overrides={"acp_base_url": "https://env"},
+        )
+
+        assert _on_disk(config)["acp_settings"]["api_key"] == "sk-openai"

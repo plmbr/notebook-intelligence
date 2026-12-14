@@ -1329,7 +1329,15 @@ class ConfigHandler(APIHandler):
                 # The capabilities response masks a stored key; a mask posted
                 # back means "unchanged", not a new key.
                 value = restore_masked_api_key(
-                    value, ai_service_manager.nbi_config.get("claude_settings")
+                    value,
+                    ai_service_manager.nbi_config.get("claude_settings"),
+                    # The response showed the address with the env override
+                    # applied, so that is what a posted one is compared with.
+                    apply_string_overrides(
+                        ai_service_manager.nbi_config.get("claude_settings") or {},
+                        self.string_overrides,
+                        CLAUDE_SETTINGS_OVERRIDES,
+                    ),
                 )
                 value = apply_claude_policies(value, self.feature_policies)
                 value = apply_string_overrides(
@@ -1344,7 +1352,13 @@ class ConfigHandler(APIHandler):
                     value["api_key"] = ""
             elif key == "acp_settings":
                 value = restore_masked_api_key(
-                    value, ai_service_manager.nbi_config.get("acp_settings")
+                    value,
+                    ai_service_manager.nbi_config.get("acp_settings"),
+                    apply_string_overrides(
+                        ai_service_manager.nbi_config.get("acp_settings") or {},
+                        self.string_overrides,
+                        ACP_SETTINGS_OVERRIDES,
+                    ),
                 )
                 value = apply_acp_policies(value, self.feature_policies)
                 value = apply_string_overrides(
