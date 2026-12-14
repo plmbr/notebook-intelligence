@@ -77,6 +77,7 @@ from notebook_intelligence.claude import (
     get_ui_tools_manifest,
     get_ui_tools_secret,
     invoke_ui_tool,
+    managed_claude_models,
     model_info_from_id,
     resolve_permission_mode,
 )
@@ -1272,15 +1273,23 @@ class ConfigHandler(APIHandler):
                 # onto the stored value instead of replacing it. Otherwise a key
                 # set by hand in config.json, such as jupyter_ui_tools_external,
                 # is erased the first time the Claude tab opens.
-                if isinstance(value, dict):
-                    stored = ai_service_manager.nbi_config.get("claude_settings")
-                    if isinstance(stored, dict):
-                        value = {**stored, **value}
+                stored = ai_service_manager.nbi_config.get("claude_settings")
+                echoed = {}
+                if isinstance(value, dict) and isinstance(stored, dict):
+                    # The tab echoes effective values on mount. Preserve the raw
+                    # preference even when an admin pin or alias masks it.
+                    if managed_claude_models() is not None:
+                        effective = ai_service_manager.nbi_config.claude_settings
+                        for field in ("chat_model", "inline_chat_model", "inline_completion_model"):
+                            if field in stored and (field not in value or value[field] == effective.get(field)):
+                                echoed[field] = stored[field]
+                    value = {**stored, **value}
                 value = apply_claude_policies(value, self.feature_policies)
                 value = apply_string_overrides(
                     value, self.string_overrides, CLAUDE_SETTINGS_OVERRIDES
                 )
                 value = clamp_inline_chat_model(value, self.string_overrides)
+                value.update(echoed)
                 # ANTHROPIC_API_KEY is a credential; don't persist it to
                 # config.json. The SDK reads it from process env directly when
                 # claude_settings.api_key is empty.
