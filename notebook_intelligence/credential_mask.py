@@ -26,6 +26,29 @@ SECRET_MASK = "********"
 # omission.
 ALWAYS_SECRET_PROPERTY_IDS = frozenset({"api_key"})
 
+# Property ids that say where a provider sends its key. A mask stands for the
+# key stored for the address the server held when it built the response, so a
+# mask posted with a different address resolves to empty: the stored key never
+# follows an edit to a new host. A typed key is kept as typed.
+DESTINATION_PROPERTY_IDS = frozenset({"base_url"})
+
+
+def _address(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _destination_moved(posted: Any, reference: Any) -> bool:
+    """Whether a posted settings dict names a different address than the
+    reference one. An address the post leaves out is not a change."""
+    if not isinstance(posted, dict):
+        return False
+    reference = reference if isinstance(reference, dict) else {}
+    return any(
+        isinstance(posted.get(prop_id), str)
+        and _address(posted[prop_id]) != _address(reference.get(prop_id))
+        for prop_id in DESTINATION_PROPERTY_IDS
+    )
+
 
 def _is_secret_property(prop: dict, secret_ids: Iterable[str] = ()) -> bool:
     return (
@@ -88,15 +111,23 @@ def mask_settings_api_key(settings: Optional[dict]) -> Optional[dict]:
     return result
 
 
-def restore_masked_api_key(posted: Any, stored: Any) -> Any:
+def restore_masked_api_key(
+    posted: Any, stored: Any, stored_destination: Any = None
+) -> Any:
     """Swap a posted mask for the stored ``api_key``.
 
     ``stored`` without a key yields an empty one: a mask with nothing behind it
-    must not be saved as though it were the key.
+    must not be saved as though it were the key. So does a post that names a
+    different ``base_url`` than ``stored_destination`` (``stored`` unless given):
+    the key was stored for the old address. Pass the stored settings with an
+    environment override applied when the response showed that address.
     """
     if not isinstance(posted, dict) or not isinstance(posted.get("api_key"), str):
         return posted
     stored_key = stored.get("api_key", "") if isinstance(stored, dict) else ""
+    reference = stored if stored_destination is None else stored_destination
+    if _destination_moved(posted, reference):
+        stored_key = ""
     resolved = resolve_posted_secret(posted["api_key"], stored_key)
     if resolved == posted["api_key"]:
         return posted
@@ -161,7 +192,8 @@ def restore_masked_model_properties(
     posted model's ``LLMProviderProperty`` objects. A model the config does
     not name holds a value only in memory, and the entry for the model that is
     selected can lack a property the panel has not yet sent. A mask with no
-    value behind it becomes empty.
+    value behind it becomes empty, and so does one posted with a different
+    ``base_url`` than that source holds.
     """
     if not isinstance(posted, dict) or not isinstance(posted.get("properties"), list):
         return posted
@@ -180,12 +212,22 @@ def restore_masked_model_properties(
             for prop in stored["properties"]
             if isinstance(prop, dict)
         }
+    def source_value(prop_id: Any) -> Any:
+        return stored_values[prop_id] if prop_id in stored_values else live_values.get(prop_id, "")
+
+    moved = any(
+        isinstance(prop, dict)
+        and prop.get("id") in DESTINATION_PROPERTY_IDS
+        and isinstance(prop.get("value"), str)
+        and _address(prop["value"]) != _address(source_value(prop["id"]))
+        for prop in posted["properties"]
+    )
     properties = []
     for prop in posted["properties"]:
         if isinstance(prop, dict) and isinstance(prop.get("value"), str):
             if _is_secret_property(prop, secret_ids) or prop["value"] == SECRET_MASK:
                 prop_id = prop.get("id")
-                current = stored_values[prop_id] if prop_id in stored_values else live_values.get(prop_id, "")
+                current = "" if moved else source_value(prop_id)
                 resolved = resolve_posted_secret(prop["value"], current)
                 if resolved != prop["value"]:
                     prop = {**prop, "value": resolved}
