@@ -145,6 +145,90 @@ describe('General tab auto-save', () => {
   });
 });
 
+describe('General tab model change', () => {
+  const EXT = 'ext-provider';
+
+  function extModel(id: string, extra: string) {
+    return {
+      provider: EXT,
+      id,
+      name: id,
+      context_window: 0,
+      properties: [
+        {
+          id: 'api_key',
+          name: 'API key',
+          description: 'API key',
+          value: SECRET_MASK,
+          optional: false,
+          secret: true
+        },
+        {
+          id: 'extra',
+          name: 'Extra',
+          description: 'Extra',
+          value: extra,
+          optional: true,
+          secret: false
+        }
+      ]
+    };
+  }
+
+  function setExtensionCapabilities() {
+    setCapabilities();
+    const caps = NBIAPI.config.capabilities;
+    caps.llm_providers = [{ id: EXT, name: 'Extension' }];
+    caps.chat_models = [extModel('m1', 'one'), extModel('m2', 'two')];
+    caps.inline_completion_models = [extModel('i1', 'inline-one')];
+    caps.chat_model = {
+      provider: EXT,
+      model: 'm1',
+      properties: [{ id: 'api_key', value: SECRET_MASK }]
+    };
+    caps.inline_completion_model = {
+      provider: EXT,
+      model: 'i1',
+      properties: [{ id: 'api_key', value: SECRET_MASK }]
+    };
+  }
+
+  it('posts the chosen model its own properties, not the previous ones', async () => {
+    setExtensionCapabilities();
+    const setConfig = jest
+      .spyOn(NBIAPI, 'setConfig')
+      .mockResolvedValue(undefined);
+    const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(general.render({ onSave: () => undefined })));
+    });
+    setConfig.mockClear();
+
+    const select = Array.from(container.querySelectorAll('select')).find(
+      candidate => candidate.value === 'm1'
+    )!;
+    await act(async () => {
+      fireEvent.change(select, { target: { value: 'm2' } });
+    });
+
+    const saved = setConfig.mock.calls.map(([config]) => config);
+    const last = saved[saved.length - 1];
+    expect(last.chat_model.model).toBe('m2');
+    expect(last.chat_model.properties).toEqual([
+      { id: 'api_key', value: SECRET_MASK },
+      { id: 'extra', value: 'two' }
+    ]);
+    // Every save of the new model carries its properties; none pairs the
+    // previous model's list with the new id.
+    for (const config of saved.filter(c => c.chat_model.model === 'm2')) {
+      expect(config.chat_model.properties).toEqual(last.chat_model.properties);
+    }
+    setConfig.mockRestore();
+  });
+});
+
 describe('ModelPropertyField key edits', () => {
   function renderKey(onChange: (value: string) => void, value = SECRET_MASK) {
     const { container } = render(
