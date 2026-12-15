@@ -87,10 +87,11 @@ dependencies = [
     # separate ``fastmcp`` package as a dependency or porting that import to
     # the 2.x server API.
     "mcp>=1.30.0,<2",
+    "jsonschema>=4.18,<5",
     # 0.2.121 fixes argument injection through the ``resume`` option
     # (GHSA-h4mw-j7qp-8mwm). NBI passes a session id to ``resume`` when it
     # continues a Claude session, so this one is on a path NBI uses.
-    "claude-agent-sdk>=0.2.121",
+    "claude-agent-sdk>=0.2.176",
     # Agent Client Protocol client SDK for ACP agent mode (Codex first, more
     # agents as their adapters are validated, #378). Capped below 1.0 because
     # the protocol is pre-1.0 and the Python SDK still ships occasional
