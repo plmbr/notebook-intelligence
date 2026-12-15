@@ -424,6 +424,13 @@ class TestApiKeyMaskRoundTrip:
 
         assert props == {"api_key": "", "base_url": "https://new"}
 
+    def test_model_property_key_does_not_follow_a_non_string_base_url(self, config):
+        from notebook_intelligence.credential_mask import SECRET_MASK
+
+        props = self._post_model_url(config, None, SECRET_MASK)
+
+        assert props == {"api_key": "", "base_url": None}
+
     def test_a_typed_model_key_is_kept_with_a_new_base_url(self, config):
         props = self._post_model_url(config, "https://new", "sk-typed")
 
@@ -450,6 +457,17 @@ class TestApiKeyMaskRoundTrip:
 
         assert stored["api_key"] == ""
         assert stored["base_url"] == "https://new"
+
+    def test_claude_key_does_not_follow_a_non_string_base_url_posted_without_a_key(
+        self, config
+    ):
+        _store(config, claude_settings={
+            "enabled": True, "api_key": "sk-real", "base_url": "https://old"})
+
+        stored = _post(config, {"claude_settings": {**WITHOUT_KEY, "base_url": None}})
+
+        assert stored["api_key"] == ""
+        assert stored["base_url"] is None
 
     def test_claude_key_stays_when_a_post_without_a_key_keeps_the_address(self, config):
         _store(config, claude_settings={

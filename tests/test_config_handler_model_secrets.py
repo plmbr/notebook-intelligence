@@ -219,6 +219,34 @@ class TestBaseUrlWithoutAKey:
 
         assert self._live_key(stored_key, "chat", OPENAI_CHAT) == "sk-real"
 
+    def test_a_non_string_address_without_a_key_clears_the_live_key(
+        self, config, stored_key
+    ):
+        _store(
+            config,
+            chat_model=_entry(
+                OPENAI,
+                OPENAI_CHAT,
+                api_key="sk-real",
+                model_id="m",
+                base_url="https://old.example",
+            ),
+            inline_completion_model=_entry(
+                OPENAI, OPENAI_INLINE, api_key="sk-inline", model_id="i"
+            ),
+        )
+        stored_key.update_models_from_config()
+        assert self._live_key(stored_key, "chat", OPENAI_CHAT) == "sk-real"
+
+        _post(
+            config,
+            stored_key,
+            {"chat_model": _entry(OPENAI, OPENAI_CHAT, base_url=None)},
+        )
+
+        assert self._live_key(stored_key, "chat", OPENAI_CHAT) == ""
+        assert _disk_value(config, "chat_model") == ""
+
 
 class TestSwitchingProvider:
     def test_switching_away_and_back_keeps_the_key(self, config, stored_key):
