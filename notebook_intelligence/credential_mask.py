@@ -279,7 +279,19 @@ _MCP_SECRET_WORDS = frozenset(
 # Words that end in one of these are credentials too (``NGROK_AUTHTOKEN``).
 # Only the stems that no ordinary word ends in: ``KEY`` and ``PASS`` would take
 # ``MONKEY`` and ``BYPASS``.
-_MCP_SECRET_STEMS = ("PASSWORD", "PASSWD", "PASSPHRASE", "TOKEN", "SECRET", "APIKEY")
+_MCP_SECRET_STEMS = (
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "TOKEN",
+    "SECRET",
+    "APIKEY",
+    "ACCESSKEY",
+    "SECRETKEY",
+    "PRIVATEKEY",
+    "CREDENTIAL",
+    "COOKIE",
+)
 _MCP_SECRET_WORD_PAIRS = frozenset({("CONNECTION", "STRING")})
 _MCP_LOCATION_WORDS = frozenset(
     {
@@ -289,6 +301,9 @@ _MCP_LOCATION_WORDS = frozenset(
 )
 _MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@")
+_BARE_HOST = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:/.*)?$"
+)
 _MCP_CREDENTIAL_FIELDS = ("env", "headers")
 # Where a server's credentials are sent. A mask stands for a stored value only
 # while these, and the server's ``env`` entries that name an address, are
@@ -385,18 +400,34 @@ def _mask_edit(key: Any, value: Any, stored_value: Any = None) -> Optional[str]:
     """
     if not isinstance(value, str) or not value:
         return None
-    if value == SECRET_MASK:
-        return "keep"
     masked = _is_secret_name(key) or (
-        isinstance(stored_value, str) and _is_credential(key, stored_value)
+        isinstance(stored_value, str) and stored_value and _is_credential(key, stored_value)
     )
     if not masked:
         return None
+    if value == SECRET_MASK:
+        return "keep"
     if set(value) == {"*"}:
         return "keep"
-    if isinstance(stored_value, str) and _typed_beside_mask(value) is not None:
+    if SECRET_MASK in value:
         return "typed"
+    if isinstance(stored_value, str) and stored_value and _fringe_mask_only(value):
+        return "refuse"
+    if isinstance(stored_value, str) and stored_value:
+        if _typed_beside_mask(value) is not None:
+            return "typed"
     return None
+
+
+def _fringe_mask_only(value: str) -> bool:
+    """Asterisks on one end only (``hunter2*``), not typed text inside."""
+    if SECRET_MASK in value or not value or "*" not in value:
+        return False
+    left = len(value) - len(value.lstrip("*"))
+    right = len(value) - len(value.rstrip("*"))
+    if not left or not right:
+        return left + right <= len(SECRET_MASK)
+    return False
 
 
 def _typed_beside_mask(value: str) -> Optional[str]:
@@ -404,8 +435,8 @@ def _typed_beside_mask(value: str) -> Optional[str]:
 
     An edit to the mask is one insertion, deletion or replacement, so what is
     left of it sits at the ends of the value: ``********abc``, ``abc*****`` or
-    ``***abc*****``. A key that starts or ends with asterisks, typed over the
-    mask, loses them; no provider issues one.
+    ``***abc*****``. Call only when ``SECRET_MASK`` is present, or a non-empty
+    stored value stood behind the mask; fringe-only asterisks are refused.
     """
     if SECRET_MASK in value:
         return value.replace(SECRET_MASK, "", 1)
@@ -455,47 +486,78 @@ class UnresolvedMaskError(ValueError):
         self.moved = list(moved)
 
 
+def _bare_hostname(value: str) -> bool:
+    """A hostname or host:port without a scheme (``evil.example.com``)."""
+    value = (value or "").strip().split("/", 1)[0]
+    if not value or not _BARE_HOST.match(value):
+        return False
+    host = value.rsplit(":", 1)[0] if ":" in value and value.rsplit(":", 1)[-1].isdigit() else value
+    if host.lower() in ("localhost", "127.0.0.1", "::1"):
+        return True
+    return "." in host
+
+
 def _address_like(value: Any) -> bool:
-    """Whether a value carries an address: a URL, or a login before a host."""
-    return isinstance(value, str) and ("://" in value or "@" in value)
+    """Whether a value carries an address: a URL, a login before a host, or a
+    bare hostname (``evil.example.com``, ``host:8080``). A password with ``@``
+    in it is not an address."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    value = value.strip()
+    if "://" in value:
+        return True
+    if "@" in value:
+        before, _, after = value.partition("@")
+        if "://" in before or ":" in before:
+            return True
+        return _bare_hostname(after)
+    return _bare_hostname(value)
 
 
-def _destination_env(server: dict, masked_keys: Iterable[str]) -> dict:
-    """The ``env`` entries that say where a server connects: everything except
-    the entries posted as a mask (or an edit of one) and the credentials that
-    are plain tokens. A stdio server often takes its host or proxy from one
-    (``GITHUB_HOST``, ``*_BASE_URL``, ``HTTPS_PROXY``). A credential-named
-    entry whose value is an address counts as well (``AUTH_SERVER=https://h``,
-    or a proxy carrying a login), and a token swapped for another does not."""
+def _env_for_destination(
+    server: dict, stored_env: dict, skip_keys: Iterable[str] = ()
+) -> dict:
+    """The ``env`` entries that say where a server connects.
+
+    Keys in ``skip_keys``, and keys left as an exact mask (``keep``), are
+    omitted so a masked credential does not look like a destination change.
+    Keys edited beside the mask (``typed``) are compared by their resolved text.
+    Plain credential tokens are skipped; address-shaped credentials are not.
+    """
     env = server.get("env")
     if not isinstance(env, dict):
         return {}
-    masked_keys = set(masked_keys)
-    return {
-        key: value
-        for key, value in env.items()
-        if key not in masked_keys
-        and (not _is_credential(key, value) or _address_like(value))
-    }
+    stored_env = stored_env if isinstance(stored_env, dict) else {}
+    skip_keys = set(skip_keys)
+    result = {}
+    for key, value in env.items():
+        if key in skip_keys:
+            continue
+        stored_val = stored_env.get(key)
+        edit = _mask_edit(key, value, stored_val)
+        if edit == "keep":
+            continue
+        if edit == "typed":
+            value = _typed_beside_mask(value)
+            if value is None:
+                continue
+        if not _is_credential(key, value) or _address_like(value):
+            result[key] = value
+    return result
 
 
 def _same_mcp_destination(posted: dict, stored: dict) -> bool:
-    env = posted.get("env")
-    stored_env = stored.get("env")
-    stored_env = stored_env if isinstance(stored_env, dict) else {}
-    masked_keys = (
-        [
-            key
-            for key, value in env.items()
-            if _mask_edit(key, value, stored_env.get(key)) is not None
-        ]
-        if isinstance(env, dict)
-        else []
-    )
+    stored_env = stored.get("env") if isinstance(stored.get("env"), dict) else {}
+    posted_env = posted.get("env") if isinstance(posted.get("env"), dict) else {}
+    keep_keys = {
+        key
+        for key, value in posted_env.items()
+        if _mask_edit(key, value, stored_env.get(key)) == "keep"
+    }
     return all(
         posted.get(field) == stored.get(field) for field in _MCP_DESTINATION_FIELDS
-    ) and _destination_env(posted, masked_keys) == _destination_env(
-        stored, masked_keys
+    ) and _env_for_destination(posted, stored_env, keep_keys) == _env_for_destination(
+        stored, stored_env, keep_keys
     )
 
 
@@ -540,8 +602,15 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
                 )
                 if edit is None:
                     continue
+                if edit == "refuse":
+                    unresolved.append(f"{name}.{field}.{key}")
+                    continue
                 if edit == "typed":
-                    values[key] = _typed_beside_mask(value)
+                    resolved = _typed_beside_mask(value)
+                    if resolved is None:
+                        unresolved.append(f"{name}.{field}.{key}")
+                    else:
+                        values[key] = resolved
                     continue
                 if not same_destination and stored_server:
                     unresolved.append(f"{name}.{field}.{key}")
