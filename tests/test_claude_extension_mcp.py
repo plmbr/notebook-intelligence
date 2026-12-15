@@ -41,16 +41,16 @@ def make_host(policy="force-on"):
     )
 
 
-def register(host, extension="sql", toolset_id="queries", name="list_tables"):
+def register(host, extension="extension_a", toolset_id="example_tools", name="list_items"):
     tool = SimpleNamespace(
-        name=name, description="List tables",
+        name=name, description="List items",
         schema={"function": {"parameters": {
             "type": "object", "properties": {"limit": {"type": "integer"}},
             "required": ["limit"], "additionalProperties": False,
         }}},
-        handle_tool_call=AsyncMock(return_value='{"tables": ["sales"]}'),
+        handle_tool_call=AsyncMock(return_value='{"items": ["example"]}'),
     )
-    toolset = Toolset(toolset_id, "Queries", "SQL tools", None, [tool], "Use list_tables to inspect SQL.")
+    toolset = Toolset(toolset_id, "Example tools", "Example extension tools", None, [tool], "Use list_items to inspect items.")
     host.get_extension_toolsets().setdefault(extension, []).append(toolset)
     return toolset, tool
 
@@ -70,19 +70,42 @@ def test_policy_environment_wiring_and_rejected_user_choice(monkeypatch):
     assert (POLICY, ENV, POLICY + "_policy") in FEATURE_POLICY_SPEC
     trait = NotebookIntelligence.class_traits()[POLICY + "_policy"]
     assert trait.default_value == "off"
-    assert set(trait.values) == {"on", "off"}
-    for value, expected in (("on", "force-on"), ("off", "force-off")):
+    assert set(trait.values) == {"on", "off", "force-on", "force-off"}
+    for value, expected in (
+        ("on", "force-on"), ("off", "force-off"),
+        ("force-on", "force-on"), ("force-off", "force-off"),
+        ("ON", "force-on"), ("OFF", "force-off"),
+        ("  FoRcE-On  ", "force-on"), ("  FORCE-OFF  ", "force-off"),
+    ):
         monkeypatch.setenv(ENV, value)
         assert _resolve_claude_extension_tools_policy(ENV, "off") == expected
-    for value in ("user-choice", "force-on", "force-off", "true", "typo"):
+    for value in ("user-choice", "USER-CHOICE", "true", "typo"):
         monkeypatch.setenv(ENV, value)
         with pytest.raises(ValueError, match=ENV):
             _resolve_claude_extension_tools_policy(ENV, "off")
     monkeypatch.delenv(ENV)
     assert _resolve_claude_extension_tools_policy(ENV, trait.default_value) == "force-off"
     assert _resolve_claude_extension_tools_policy(ENV, "on") == "force-on"
+    assert _resolve_claude_extension_tools_policy(ENV, "  FORCE-ON  ") == "force-on"
+    assert _resolve_claude_extension_tools_policy(ENV, "FORCE-OFF") == "force-off"
     monkeypatch.setenv(ENV, "  off  ")
     assert _resolve_claude_extension_tools_policy(ENV, "on") == "force-off"
+
+
+@pytest.mark.parametrize("value", ["on", "off", "force-on", "force-off", "ON", "OFF", "FORCE-ON", "Force-Off"])
+def test_policy_trait_accepts_case_insensitive_aliases(value):
+    extension = NotebookIntelligence()
+    extension.claude_jupyter_extension_tools_policy = value
+    assert extension.claude_jupyter_extension_tools_policy == value.lower()
+
+
+@pytest.mark.parametrize("value", ["user-choice", "USER-CHOICE", "true", "typo"])
+def test_policy_trait_rejects_user_choice_and_invalid_values(value):
+    from traitlets import TraitError
+
+    extension = NotebookIntelligence()
+    with pytest.raises(TraitError):
+        extension.claude_jupyter_extension_tools_policy = value
 
 
 def test_capabilities_reports_locked_provision_gate():
@@ -98,7 +121,7 @@ def test_capabilities_reports_locked_provision_gate():
 def test_schema_copy_stable_names_and_instructions():
     host = make_host()
     _, original = register(host)
-    register(host, extension="airflow")
+    register(host, extension="extension_b")
     tools, instructions = build_extension_mcp_tools(host, lambda: None)
     again, _ = build_extension_mcp_tools(host, lambda: None)
     assert tools[0].name != tools[1].name
@@ -107,11 +130,11 @@ def test_schema_copy_stable_names_and_instructions():
     assert tools[0].input_schema == original.schema["function"]["parameters"]
     tools[0].input_schema["properties"]["limit"]["type"] = "string"
     assert original.schema["function"]["parameters"]["properties"]["limit"]["type"] == "integer"
-    assert "Use list_tables to inspect SQL." in instructions
+    assert "Use list_items to inspect items." in instructions
     assert f"mcp__nbi_extensions__{tools[0].name}" in instructions
 
 
-@pytest.mark.parametrize("name", ["airflow_project_context", "a_very_long_extension_tool_name_to_check_limits", "도구 이름" * 30])
+@pytest.mark.parametrize("name", ["example_project_context", "a_very_long_extension_tool_name_to_check_limits", "도구 이름" * 30])
 def test_qualified_tool_names_fit_claude_limit(name):
     host = make_host()
     register(host, name=name)
@@ -135,11 +158,86 @@ def test_bad_extension_tool_does_not_prevent_valid_tools_loading(invalid, caplog
         bad.description = None
     else:
         register(host)
-    register(host, extension="airflow", name="valid_tool")
+    register(host, extension="extension_b", name="valid_tool")
     tools, instructions = build_extension_mcp_tools(host, lambda: None)
     assert any(tool.name.startswith("valid_tool_") for tool in tools)
     assert len(tools) == (2 if invalid == "duplicate" else 1)
     assert "Skipping invalid Claude extension tool" in caplog.text
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf", "allOf"])
+@pytest.mark.parametrize("explicit_type", [False, True])
+def test_top_level_composition_skips_only_unsupported_tool(keyword, explicit_type, caplog):
+    host = make_host()
+    _, bad = register(host, name="unsupported_tool")
+    parameters = {keyword: [{"required": ["limit"]}]}
+    if explicit_type:
+        parameters["type"] = "object"
+    bad.schema["function"]["parameters"] = parameters
+    register(host, extension="extension_c", name="valid_tool")
+
+    tools, instructions = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].name.startswith("valid_tool_")
+    assert "unsupported_tool" not in instructions
+    assert "valid_tool" in instructions
+    assert f"Unsupported top-level schema keywords: {keyword}" in caplog.text
+    assert bad.schema["function"]["parameters"] == parameters
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf", "allOf"])
+def test_nested_composition_is_preserved(keyword):
+    host = make_host()
+    _, original = register(host)
+    parameters = original.schema["function"]["parameters"]
+    parameters["properties"]["limit"] = {keyword: [{"type": "integer"}, {"type": "number"}]}
+
+    tools, _ = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].input_schema == parameters
+
+
+@pytest.mark.parametrize("failure", ["tools_property", "tools_none", "tools_iteration", "id", "instructions"])
+def test_broken_toolset_does_not_prevent_valid_tools_loading(failure, caplog):
+    host = make_host()
+
+    def fail():
+        raise RuntimeError("broken toolset")
+
+    def broken_iterator():
+        yield SimpleNamespace()
+        fail()
+
+    class BrokenToolset:
+        @property
+        def id(self):
+            return fail() if failure == "id" else "broken"
+
+        @property
+        def tools(self):
+            if failure == "tools_property":
+                return fail()
+            if failure in ("id", "instructions"):
+                return []
+            return None if failure == "tools_none" else broken_iterator()
+
+        @property
+        def instructions(self):
+            return fail() if failure == "instructions" else "Broken instructions"
+
+    # Put both toolsets in the same extension to check iteration continues.
+    host.get_extension_toolsets()["extension_c"] = [BrokenToolset()]
+    register(host, extension="extension_c", name="valid_tool")
+
+    tools, instructions = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].name.startswith("valid_tool_")
+    assert "valid_tool" in instructions
+    assert "Broken instructions" not in instructions
+    assert "Skipping invalid Claude extension toolset in extension_c" in caplog.text
 
 
 def test_dispatch_uses_real_turn_and_shared_context():
@@ -152,7 +250,7 @@ def test_dispatch_uses_real_turn_and_shared_context():
     args = {"limit": 3}
     result = asyncio.run(tools[0].handler(args))
     original.handle_tool_call.assert_awaited_once_with(request, response, turn.tool_context, args)
-    assert result == {"content": [{"type": "text", "text": '{"tables": ["sales"]}'}], "is_error": False}
+    assert result == {"content": [{"type": "text", "text": '{"items": ["example"]}'}], "is_error": False}
 
 
 @pytest.mark.parametrize("reason", ["no_turn", "cancelled", "disabled", "unregistered_tool", "unregistered_toolset", "other_host"])
@@ -210,7 +308,7 @@ def test_real_sdk_mcp_server_lists_validates_and_dispatches_tools():
                     original.handle_tool_call.assert_not_awaited()
                     result = await session.call_tool(tools[0].name, {"limit": 2})
                     assert result.isError is False
-                    assert result.content[0].text == '{"tables": ["sales"]}'
+                    assert result.content[0].text == '{"items": ["example"]}'
                     host.nbi_config._feature_policies[POLICY] = "force-off"
                     denied = await session.call_tool(tools[0].name, {"limit": 2})
                     assert "disabled" in denied.content[0].text
@@ -259,9 +357,44 @@ def test_client_options_provide_extension_server_without_autoapproval(monkeypatc
     assert all(not name.startswith("mcp__nbi_extensions__") for name in options.allowed_tools)
     assert options.can_use_tool is claude.custom_permission_handler
     assert options.permission_mode == claude.DEFAULT_PERMISSION_MODE
-    assert "Use list_tables to inspect SQL." in options.system_prompt
+    assert "Use list_items to inspect items." in options.system_prompt
     host.nbi_config._feature_policies[POLICY] = "force-off"
     assert "nbi_extensions" not in participant._client._create_client().options.mcp_servers
+
+
+@pytest.mark.parametrize("failure", ["builder", "registry", "server"])
+@pytest.mark.parametrize("preset", [False, True])
+def test_extension_setup_failure_preserves_claude_options(monkeypatch, caplog, failure, preset):
+    host = make_host()
+    register(host)
+    host.nbi_config.user_config["claude_settings"]["tools"] = [ClaudeToolType.JupyterUITools]
+    monkeypatch.setattr(claude, "get_jupyter_root_dir", lambda: "/tmp")
+    monkeypatch.setattr(claude, "resolve_claude_cli_path", lambda: None)
+    participant = claude.ClaudeCodeChatParticipant(host, autoconnect=False)
+    client = participant._client
+    base_prompt = {"type": "preset", "preset": "claude_code", "append": "Base prompt"} if preset else "Base prompt"
+    client.client_options.system_prompt = base_prompt
+    base_servers = dict(client.client_options.mcp_servers)
+
+    if failure == "builder":
+        monkeypatch.setattr(claude, "build_extension_mcp_tools", Mock(side_effect=RuntimeError("build failed")))
+    elif failure == "registry":
+        host.get_extension_toolsets = Mock(return_value=None)
+    else:
+        monkeypatch.setattr(claude, "create_compatible_sdk_mcp_server", Mock(side_effect=RuntimeError("server failed")))
+
+    sdk_client = client._create_client()
+
+    assert sdk_client.options.mcp_servers == base_servers
+    assert "nbi" in sdk_client.options.mcp_servers
+    assert "nbi_extensions" not in sdk_client.options.mcp_servers
+    assert sdk_client.options.system_prompt == base_prompt
+    assert sdk_client.options.allowed_tools == client.client_options.allowed_tools
+    assert sdk_client.options.can_use_tool is claude.custom_permission_handler
+    assert sdk_client.options.permission_mode == claude.DEFAULT_PERMISSION_MODE
+    assert client.client_options.system_prompt == base_prompt
+    assert client.client_options.mcp_servers == base_servers
+    assert "connecting without nbi_extensions" in caplog.text
 
 
 def test_start_snapshots_extensions_after_registration(monkeypatch):
@@ -324,14 +457,14 @@ def test_sdk_prompt_and_tools_use_one_snapshot_without_accumulating(monkeypatch,
     register(host)
     first = client._create_client()
     prompt = first.options.system_prompt["append"] if preset else first.options.system_prompt
-    assert prompt.count("NBI extension sql, toolset queries:") == 1
-    assert "list_tables:" in prompt
+    assert prompt.count("NBI extension extension_a, toolset example_tools:") == 1
+    assert "list_items:" in prompt
     host.get_extension_toolsets().clear()
-    register(host, extension="search", name="find_documents")
+    register(host, extension="extension_c", name="find_documents")
     second = client._create_client()
     prompt = second.options.system_prompt["append"] if preset else second.options.system_prompt
-    assert "list_tables:" not in prompt
-    assert prompt.count("NBI extension search, toolset queries:") == 1
+    assert "list_items:" not in prompt
+    assert prompt.count("NBI extension extension_c, toolset example_tools:") == 1
     assert "find_documents:" in prompt
     host.get_extension_toolsets().clear()
     third = client._create_client()

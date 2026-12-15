@@ -27,7 +27,7 @@ from jupyter_server.base.websocket import WebSocketMixin
 from jupyter_server.utils import url_path_join
 import tornado
 from tornado import websocket
-from traitlets import Bool, Enum as TraitletEnum, Int, List, Unicode
+from traitlets import Bool, CaselessStrEnum, Enum as TraitletEnum, Int, List, Unicode
 from notebook_intelligence.api import CancelToken, ChatMode, ChatResponse, ChatRequest, ContextRequest, ContextRequestType, RequestDataType, RequestToolSelection, ResponseStreamData, ResponseStreamDataType, BackendMessageType, SignalImpl, UICommandCancelledError, UserInputCancelledError
 from notebook_intelligence.ai_service_manager import AIServiceManager
 from notebook_intelligence import i18n, perf
@@ -406,10 +406,10 @@ def _resolve_policy_with_env(env_var_name: str, traitlet_value: str) -> str:
 
 def _resolve_claude_extension_tools_policy(env_var_name: str, traitlet_value: str) -> str:
     """Read an admin-only on/off gate using the shared internal policy format."""
-    value = os.environ.get(env_var_name, "").strip() or traitlet_value
-    if value not in ("on", "off"):
-        raise ValueError(f"Invalid {env_var_name}={value!r}: must be one of on, off")
-    return POLICY_FORCE_ON if value == "on" else POLICY_FORCE_OFF
+    value = (os.environ.get(env_var_name, "").strip() or traitlet_value).strip().lower()
+    if value not in ("on", "off", POLICY_FORCE_ON, POLICY_FORCE_OFF):
+        raise ValueError(f"Invalid {env_var_name}={value!r}: must be one of on, off, force-on, force-off")
+    return POLICY_FORCE_ON if value in ("on", POLICY_FORCE_ON) else POLICY_FORCE_OFF
 
 
 _TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
@@ -4450,12 +4450,13 @@ class NotebookIntelligence(ExtensionApp):
         config=True,
     )
 
-    claude_jupyter_extension_tools_policy = TraitletEnum(
-        ["on", "off"],
+    claude_jupyter_extension_tools_policy = CaselessStrEnum(
+        ["on", "off", POLICY_FORCE_ON, POLICY_FORCE_OFF],
         default_value="off",
         help="""
         Provide registered NBI extension toolsets to Claude via SDK MCP.
-        Accepts on or off only (default off); no per-user setting.
+        Accepts on/off or force-on/force-off, case-insensitively
+        (default off); no per-user setting.
         Overridden by NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY.
         This does not grant automatic tool approval.
         """,

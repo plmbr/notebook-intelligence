@@ -84,6 +84,10 @@ A short glossary you'll see referenced throughout these docs.
 
 NBI provides a dedicated mode for [Claude Code](https://code.claude.com/) integration. In **Claude mode**, NBI uses the Claude Code CLI for the chat panel, and Claude models (via the Anthropic API) for inline chat and auto-complete suggestions. This brings Claude Code's tools, skills, MCP servers, and custom commands into JupyterLab.
 
+Registered NBI extension tools are also available in Claude mode when the admin-only
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` gate is enabled. They follow Claude's
+existing approval flow. See [the admin guide](docs/admin-guide.md#providing-nbi-extension-tools-to-claude-mode).
+
 <img src="media/claude-chat.png" alt="Claude mode" width=500 />
 
 Configure via the NBI Settings dialog (gear icon in the chat panel, or _Settings → Notebook Intelligence Settings_). Toggle _Enable Claude mode_, then:
@@ -241,9 +245,9 @@ These config files store provider, model, and MCP configuration. **API keys for 
 
 Most settings panel toggles can be locked by org administrators. Two shapes:
 
-**Boolean policies** use the `*_POLICY` suffix and accept three values: `user-choice` (default — user toggles freely), `force-on` (locked enabled), `force-off` (locked disabled). When forced, the panel control is disabled with a "Locked by your administrator" tooltip and any client-side write is ignored.
+**User-configurable boolean policies** use the `*_POLICY` suffix and accept three values: `user-choice` (default — user toggles freely), `force-on` (locked enabled), `force-off` (locked disabled). When forced, the panel control is disabled with a "Locked by your administrator" tooltip and any client-side write is ignored.
 
-| Env var                                        | Locks the Settings panel control for                                                                                                                                                                                                                                                                                                     |
+| Env var                                        | Feature or Settings panel control                                                                                                                                                                                                                                                                                                        |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NBI_EXPLAIN_ERROR_POLICY`                     | "Explain cell errors"                                                                                                                                                                                                                                                                                                                    |
 | `NBI_OUTPUT_FOLLOWUP_POLICY`                   | "Ask about cell outputs"                                                                                                                                                                                                                                                                                                                 |
@@ -254,7 +258,7 @@ Most settings panel toggles can be locked by org administrators. Two shapes:
 | `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`      | "Remember conversation history"                                                                                                                                                                                                                                                                                                          |
 | `NBI_CLAUDE_CODE_TOOLS_POLICY`                 | "Claude Code tools"                                                                                                                                                                                                                                                                                                                      |
 | `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`           | "Jupyter UI tools"                                                                                                                                                                                                                                                                                                                       |
-| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`    | Registered NBI extension toolsets in Claude mode (admin-only; `on` / `off` only, default `off`; no UI toggle or automatic approval)                                                                                                                                                                                                      |
+| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`    | Registered NBI extension toolsets in Claude mode (admin-only; `on` / `off` or `force-on` / `force-off`, case-insensitive, default `off`; no UI toggle or automatic approval)                                                                                                                                                             |
 | `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`        | Setting source: User                                                                                                                                                                                                                                                                                                                     |
 | `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`     | Setting source: Project                                                                                                                                                                                                                                                                                                                  |
 | `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`         | "Remember my GitHub Copilot access token"                                                                                                                                                                                                                                                                                                |
@@ -283,14 +287,18 @@ c.NotebookIntelligence.claude_jupyter_ui_tools_policy = "force-off"
 
 Per-user preferences (default on for the cell-output features) live in `config.json` as `enable_explain_error`, `enable_output_followup`, `enable_output_toolbar`.
 
-`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` is a provision-only policy: it accepts
-only `on` and `off` and defaults to `off`. With `on`, NBI
-wraps toolsets registered by extensions in an in-process SDK MCP server named
-`nbi_extensions` after extensions finish loading. Extension-specific enable
-flags still apply. No user setting or UI control is added, and tools use the
-existing Claude permission flow. The generated MCP server is not written to
-the user's MCP settings file. Restart JupyterLab after changing extension
-enable flags or the policy; runtime extension hot reload is not supported.
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` controls whether Claude can use
+valid toolsets registered by NBI extensions. This admin-only gate defaults to
+`off` and accepts `on` / `force-on` or `off` / `force-off`, case-insensitively;
+`user-choice` is rejected. When enabled, NBI provides the tools through the
+in-process `nbi_extensions` MCP server after extension registration. Tools use
+Claude's existing approval flow; the gate does not grant automatic approval.
+Invalid tool definitions and toolsets are skipped and logged. If extension
+MCP setup fails, Claude connects without the extension server or its
+instructions. The generated server is not persisted to user MCP settings.
+Extension-specific enable flags still apply, and changes require a JupyterLab
+server restart. See [the admin guide](docs/admin-guide.md#providing-nbi-extension-tools-to-claude-mode)
+for configuration, schema restrictions, and error handling.
 
 **List-shaped denylists** (LLM providers, built-in tools, coding-agent launcher tiles) use traitlets rather than `*_POLICY` env vars. See [`docs/admin-guide.md`](docs/admin-guide.md#restricting-features-for-managed-deployments) for the `disabled_providers`, `disabled_tools`, and `disabled_coding_agent_launchers` recipes.
 

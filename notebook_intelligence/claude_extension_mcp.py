@@ -90,18 +90,32 @@ def build_extension_mcp_tools(
     aliases = set()
     for extension_id, toolsets in host.get_extension_toolsets().items():
         for toolset in toolsets:
+            try:
+                toolset_id = toolset.id
+                if not isinstance(toolset_id, str):
+                    raise ValueError("Toolset id must be a string")
+                toolset_tools = list(toolset.tools)
+                toolset_instructions = toolset.instructions
+            except Exception:
+                log.warning("Skipping invalid Claude extension toolset in %s", extension_id, exc_info=True)
+                continue
             names = []
-            for tool in toolset.tools:
+            for tool in toolset_tools:
                 try:
                     original_name = tool.name
                     if not isinstance(original_name, str) or not original_name:
                         raise ValueError("Tool name must be a non-empty string")
-                    alias = _tool_alias(extension_id, toolset.id, original_name)
+                    alias = _tool_alias(extension_id, toolset_id, original_name)
                     if alias in aliases:
                         raise ValueError("Duplicate extension tool identity")
                     parameters = deepcopy(tool.schema["function"]["parameters"])
                     if not isinstance(parameters, dict) or parameters.get("type", "object") != "object":
                         raise ValueError("Tool parameters must be an object JSON schema")
+                    unsupported = {"anyOf", "oneOf", "allOf"} & parameters.keys()
+                    if unsupported:
+                        raise ValueError(
+                            f"Unsupported top-level schema keywords: {', '.join(sorted(unsupported))}"
+                        )
                     # The SDK recognizes a JSON schema only when both keys
                     # are present; otherwise it treats the dict as shorthand.
                     parameters.setdefault("type", "object")
@@ -117,15 +131,15 @@ def build_extension_mcp_tools(
                         handler=_tool_handler(host, get_turn, extension_id, toolset, tool),
                     )
                 except Exception:
-                    log.warning("Skipping invalid Claude extension tool in %s/%s", extension_id, toolset.id, exc_info=True)
+                    log.warning("Skipping invalid Claude extension tool in %s/%s", extension_id, toolset_id, exc_info=True)
                     continue
                 aliases.add(alias)
                 tools.append(sdk_tool)
                 names.append(f"{original_name}: {_MCP_TOOL_PREFIX}{alias}")
             if names:
                 instructions.append("\n".join([
-                    f"NBI extension {extension_id}, toolset {toolset.id}:",
-                    toolset.instructions if isinstance(toolset.instructions, str) else "",
+                    f"NBI extension {extension_id}, toolset {toolset_id}:",
+                    toolset_instructions if isinstance(toolset_instructions, str) else "",
                     "Tool name mapping:",
                     *names,
                 ]))

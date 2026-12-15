@@ -1961,20 +1961,24 @@ class ClaudeCodeClient():
             turn = self.active_extension_turn
             return turn if turn is not None and turn.sdk_client is sdk_client else None
 
-        extension_tools, extension_instructions = build_extension_mcp_tools(self._host, get_extension_turn)
-        if extension_tools:
-            client_options.mcp_servers[EXTENSION_MCP_SERVER_NAME] = create_compatible_sdk_mcp_server(
-                name=EXTENSION_MCP_SERVER_NAME, version="1.0.0", tools=extension_tools
-            )
-        else:
-            client_options.mcp_servers.pop(EXTENSION_MCP_SERVER_NAME, None)
-        if extension_instructions:
-            if isinstance(client_options.system_prompt, dict):
-                prompt = dict(client_options.system_prompt)
-                prompt["append"] = "\n\n".join(filter(None, [prompt.get("append", ""), extension_instructions]))
+        client_options.mcp_servers.pop(EXTENSION_MCP_SERVER_NAME, None)
+        try:
+            extension_tools, extension_instructions = build_extension_mcp_tools(self._host, get_extension_turn)
+            if extension_tools:
+                extension_server = create_compatible_sdk_mcp_server(
+                    name=EXTENSION_MCP_SERVER_NAME, version="1.0.0", tools=extension_tools
+                )
+                prompt = client_options.system_prompt
+                if extension_instructions:
+                    if isinstance(prompt, dict):
+                        prompt = dict(prompt)
+                        prompt["append"] = "\n\n".join(filter(None, [prompt.get("append", ""), extension_instructions]))
+                    else:
+                        prompt = "\n\n".join(filter(None, [prompt, extension_instructions]))
+                client_options.mcp_servers[EXTENSION_MCP_SERVER_NAME] = extension_server
                 client_options.system_prompt = prompt
-            else:
-                client_options.system_prompt = "\n\n".join(filter(None, [client_options.system_prompt, extension_instructions]))
+        except Exception:
+            log.warning("Failed to configure Claude extension tools; connecting without nbi_extensions", exc_info=True)
         sdk_client = ClaudeSDKClient(options=client_options)
         return sdk_client
 
