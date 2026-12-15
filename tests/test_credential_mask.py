@@ -197,6 +197,18 @@ class TestRestore:
             {"api_key": "sk-real", "base_url": "https://old"},
         ) == {"base_url": "https://new", "api_key": ""}
 
+    def test_a_non_string_base_url_without_a_key_clears_the_key(self):
+        assert restore_masked_api_key(
+            {"base_url": None},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"base_url": None, "api_key": ""}
+
+    def test_a_non_string_base_url_mask_is_not_restored(self):
+        assert restore_masked_api_key(
+            {"api_key": SECRET_MASK, "base_url": None},
+            {"api_key": "sk-real", "base_url": "https://old"},
+        ) == {"api_key": "", "base_url": None}
+
     def test_a_post_without_a_key_or_a_changed_address_is_left_alone(self):
         stored = {"api_key": "sk-real", "base_url": "https://old"}
         assert restore_masked_api_key({"enabled": True}, stored) == {"enabled": True}
@@ -217,6 +229,22 @@ class TestRestore:
         restored = restore_masked_model_properties(posted, None, live)
         assert restored["properties"] == [
             {"id": "base_url", "value": "https://new"},
+            {"id": "api_key", "value": ""},
+        ]
+
+    def test_a_non_string_model_base_url_clears_the_secret(self):
+        live = [
+            SimpleNamespace(id="api_key", value="sk-live", secret=True),
+            SimpleNamespace(id="base_url", value="https://old", secret=False),
+        ]
+        posted = {
+            "provider": "p",
+            "model": "m",
+            "properties": [{"id": "base_url", "value": None}],
+        }
+        restored = restore_masked_model_properties(posted, None, live)
+        assert restored["properties"] == [
+            {"id": "base_url", "value": None},
             {"id": "api_key", "value": ""},
         ]
 

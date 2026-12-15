@@ -748,11 +748,13 @@ describe('A key edit when the panel goes away', () => {
     });
     document.body.appendChild(panel.node);
     const general = SETTINGS_TABS.find(tab => tab.id === 'general')!;
+    let unmount: () => void = () => undefined;
     await act(async () => {
-      render(general.render({ onSave: () => undefined }), {
+      ({ unmount } = render(general.render({ onSave: () => undefined }), {
         container: panel.node
-      });
+      }));
     });
+    panel.reactUnmount = unmount;
     setConfig.mockClear();
     const input = panel.node.querySelector(
       'input[type="password"]'

@@ -39,12 +39,16 @@ def _address(value: Any) -> str:
 
 def _destination_moved(posted: Any, reference: Any) -> bool:
     """Whether a posted settings dict names a different address than the
-    reference one. An address the post leaves out is not a change."""
+    reference one.
+
+    An address the post leaves out is not a change. A present value is
+    compared after ``_address`` normalization, so non-string values count too.
+    """
     if not isinstance(posted, dict):
         return False
     reference = reference if isinstance(reference, dict) else {}
     return any(
-        isinstance(posted.get(prop_id), str)
+        prop_id in posted
         and _address(posted[prop_id]) != _address(reference.get(prop_id))
         for prop_id in DESTINATION_PROPERTY_IDS
     )
@@ -118,8 +122,9 @@ def restore_masked_api_key(
 
     ``stored`` without a key yields an empty one: a mask with nothing behind it
     must not be saved as though it were the key. So does a post that names a
-    different ``base_url`` than ``stored_destination`` (``stored`` unless given):
-    the key was stored for the old address. That holds when the post leaves the
+    different address than ``stored_destination`` (``stored`` unless given);
+    see ``_destination_moved`` for how ``base_url`` is compared. The key was
+    stored for the old address. That holds when the post leaves the
     key out too, so call this on the post as it arrived, before it is merged
     onto the stored settings. Pass the stored settings with an environment
     override applied when the response showed that address.
@@ -200,7 +205,7 @@ def restore_masked_model_properties(
     not name holds a value only in memory, and the entry for the model that is
     selected can lack a property the panel has not yet sent. A mask with no
     value behind it becomes empty, and so does one posted with a different
-    ``base_url`` than that source holds.
+    ``base_url`` than that source holds (same rules as ``_destination_moved``).
     """
     if not isinstance(posted, dict) or not isinstance(posted.get("properties"), list):
         return posted
@@ -225,8 +230,7 @@ def restore_masked_model_properties(
     moved = any(
         isinstance(prop, dict)
         and prop.get("id") in DESTINATION_PROPERTY_IDS
-        and isinstance(prop.get("value"), str)
-        and _address(prop["value"]) != _address(source_value(prop["id"]))
+        and _address(prop.get("value")) != _address(source_value(prop["id"]))
         for prop in posted["properties"]
     )
     properties = []

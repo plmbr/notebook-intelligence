@@ -1,6 +1,7 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
 import React, { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ReactWidget } from '@jupyterlab/apputils';
 import type { Message } from '@lumino/messaging';
 import { ISignal, Signal } from '@lumino/signaling';
@@ -244,7 +245,12 @@ function DraftInput(
 export function commitPendingEdit(root: HTMLElement | undefined): void {
   const active = root?.ownerDocument?.activeElement;
   if (active instanceof HTMLElement && root?.contains(active)) {
-    active.blur();
+    // React 18 batches the blur handler's state updates. JupyterLab's
+    // ReactWidget unmounts the tree in onBeforeDetach right after this, which
+    // drops a batched update before the save effect runs.
+    flushSync(() => {
+      active.blur();
+    });
   }
 }
 

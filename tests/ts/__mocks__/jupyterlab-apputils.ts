@@ -17,8 +17,13 @@ export const Notification = {
 // own overrides can be driven without Lumino.
 export class ReactWidget {
   node = document.createElement('div');
+  // Mimics ReactWidget tearing down the tree after detach hooks run.
+  reactUnmount: (() => void) | null = null;
   protected onBeforeHide(_msg: unknown): void {}
-  protected onBeforeDetach(_msg: unknown): void {}
+  protected onBeforeDetach(_msg: unknown): void {
+    this.reactUnmount?.();
+    this.reactUnmount = null;
+  }
 }
 
 // Dialog.Renderer is what src/i18n.ts extends for right-to-left dialogs;
