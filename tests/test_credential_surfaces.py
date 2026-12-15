@@ -66,6 +66,7 @@ class TestCredentialNames:
             "DB_CONNECTION_STRING", "MCP_SESSION_COOKIE",
             "PGPASSWORD", "NGROK_AUTHTOKEN", "ACCESSTOKEN", "MYSQL_PWD",
             "DB_PWD", "AWS_SESSIONTOKEN", "SLACK_BOTSECRET",
+            "MINIOACCESSKEY", "SSHPRIVATEKEY", "AWSSECRETKEY",
         ],
     )
     def test_credential_names_are_masked(self, name):
@@ -271,6 +272,60 @@ class TestMcpEditorMask:
         env["GITHUB_TOKEN"] = "ghp-new-value-22"
         restored = restore_masked_mcp_config(posted, MCP)
         assert restored["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] == "ghp-new-value-22"
+
+    def test_a_password_with_at_is_not_a_destination_change(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "old@secret"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "n3w@pw"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, stored)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["DB_PASSWORD"] == "n3w@pw"
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    def test_a_mask_pasted_beside_the_mask_on_a_fresh_key_is_stripped(self):
+        posted = mask_mcp_config(MCP)
+        posted["mcpServers"]["local"]["env"]["NEW_TOKEN"] = f"{SECRET_MASK}ghp-new-1"
+        restored = restore_masked_mcp_config(posted, MCP)
+        assert restored["mcpServers"]["local"]["env"]["NEW_TOKEN"] == "ghp-new-1"
+
+    def test_a_bare_hostname_under_a_credential_name_is_a_destination_change(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["AUTH_DOMAIN"] = "good.example.com"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["AUTH_DOMAIN"] = "evil.example.com"
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
+    @pytest.mark.parametrize(
+        "proxy, edited",
+        [
+            (
+                "http://user:pass@old-host:8080",
+                f"{SECRET_MASK}http://new-host:8080",
+            ),
+            ("https://old-host.example", f"https://new-host{SECRET_MASK[-1]}"),
+        ],
+    )
+    def test_typing_beside_the_mask_on_an_address_refuses_the_token(self, proxy, edited):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = proxy
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = edited
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
+    def test_fringe_asterisks_over_a_stored_password_are_refused(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "real-secret"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "hunter2*"
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert "local.env.DB_PASSWORD" in caught.value.names
 
     def test_a_stored_server_that_is_not_a_dict_is_refused_cleanly(self):
         stored = {"mcpServers": {"remote": ["not", "a", "dict"]}}
