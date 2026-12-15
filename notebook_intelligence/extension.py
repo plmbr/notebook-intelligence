@@ -407,8 +407,11 @@ def _resolve_policy_with_env(env_var_name: str, traitlet_value: str) -> str:
 def _resolve_claude_extension_tools_policy(env_var_name: str, traitlet_value: str) -> str:
     """Read an admin-only on/off gate using the shared internal policy format."""
     value = (os.environ.get(env_var_name, "").strip() or traitlet_value).strip().lower()
+    if value == POLICY_USER_CHOICE:
+        log.warning("%s=user-choice is treated as off because this policy is admin-only", env_var_name)
+        return POLICY_FORCE_OFF
     if value not in ("on", "off", POLICY_FORCE_ON, POLICY_FORCE_OFF):
-        raise ValueError(f"Invalid {env_var_name}={value!r}: must be one of on, off, force-on, force-off")
+        raise ValueError(f"Invalid {env_var_name}={value!r}: must be one of on, off, force-on, force-off, user-choice")
     return POLICY_FORCE_ON if value in ("on", POLICY_FORCE_ON) else POLICY_FORCE_OFF
 
 
@@ -4451,12 +4454,13 @@ class NotebookIntelligence(ExtensionApp):
     )
 
     claude_jupyter_extension_tools_policy = CaselessStrEnum(
-        ["on", "off", POLICY_FORCE_ON, POLICY_FORCE_OFF],
+        ["on", "off", POLICY_FORCE_ON, POLICY_FORCE_OFF, POLICY_USER_CHOICE],
         default_value="off",
         help="""
         Provide registered NBI extension toolsets to Claude via SDK MCP.
         Accepts on/off or force-on/force-off, case-insensitively
         (default off); no per-user setting.
+        user-choice logs a warning and is treated as off.
         Overridden by NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY.
         This does not grant automatic tool approval.
         """,

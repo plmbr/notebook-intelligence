@@ -66,11 +66,11 @@ def test_provision_policy_has_no_user_preference(policy, enabled):
     assert bool(instructions) is enabled
 
 
-def test_policy_environment_wiring_and_rejected_user_choice(monkeypatch):
+def test_policy_environment_wiring_and_invalid_values(monkeypatch):
     assert (POLICY, ENV, POLICY + "_policy") in FEATURE_POLICY_SPEC
     trait = NotebookIntelligence.class_traits()[POLICY + "_policy"]
     assert trait.default_value == "off"
-    assert set(trait.values) == {"on", "off", "force-on", "force-off"}
+    assert set(trait.values) == {"on", "off", "force-on", "force-off", "user-choice"}
     for value, expected in (
         ("on", "force-on"), ("off", "force-off"),
         ("force-on", "force-on"), ("force-off", "force-off"),
@@ -79,7 +79,7 @@ def test_policy_environment_wiring_and_rejected_user_choice(monkeypatch):
     ):
         monkeypatch.setenv(ENV, value)
         assert _resolve_claude_extension_tools_policy(ENV, "off") == expected
-    for value in ("user-choice", "USER-CHOICE", "true", "typo"):
+    for value in ("true", "typo"):
         monkeypatch.setenv(ENV, value)
         with pytest.raises(ValueError, match=ENV):
             _resolve_claude_extension_tools_policy(ENV, "off")
@@ -92,20 +92,57 @@ def test_policy_environment_wiring_and_rejected_user_choice(monkeypatch):
     assert _resolve_claude_extension_tools_policy(ENV, "on") == "force-off"
 
 
-@pytest.mark.parametrize("value", ["on", "off", "force-on", "force-off", "ON", "OFF", "FORCE-ON", "Force-Off"])
+@pytest.mark.parametrize("value", ["on", "off", "force-on", "force-off", "ON", "OFF", "FORCE-ON", "Force-Off", "user-choice", "USER-CHOICE", "User-Choice"])
 def test_policy_trait_accepts_case_insensitive_aliases(value):
     extension = NotebookIntelligence()
     extension.claude_jupyter_extension_tools_policy = value
     assert extension.claude_jupyter_extension_tools_policy == value.lower()
 
 
-@pytest.mark.parametrize("value", ["user-choice", "USER-CHOICE", "true", "typo"])
-def test_policy_trait_rejects_user_choice_and_invalid_values(value):
+@pytest.mark.parametrize("value", ["true", "typo"])
+def test_policy_trait_rejects_invalid_values(value):
     from traitlets import TraitError
 
     extension = NotebookIntelligence()
     with pytest.raises(TraitError):
         extension.claude_jupyter_extension_tools_policy = value
+
+
+@pytest.mark.parametrize("source,value", [
+    ("environment", "user-choice"), ("environment", "USER-CHOICE"),
+    ("environment", "  UsEr-ChOiCe  "),
+    ("traitlet", "user-choice"), ("traitlet", "USER-CHOICE"),
+    ("traitlet", "UsEr-ChOiCe"),
+])
+def test_user_choice_warns_and_keeps_extension_tools_disabled(source, value, monkeypatch, caplog):
+    trait_value = "on"
+    if source == "environment":
+        monkeypatch.setenv(ENV, value)
+    else:
+        monkeypatch.delenv(ENV, raising=False)
+        extension = NotebookIntelligence()
+        extension.claude_jupyter_extension_tools_policy = value
+        trait_value = extension.claude_jupyter_extension_tools_policy
+
+    policy = _resolve_claude_extension_tools_policy(ENV, trait_value)
+
+    assert policy == "force-off"
+    assert f"{ENV}=user-choice is treated as off" in caplog.text
+    host = make_host(policy)
+    host.nbi_config.user_config[POLICY] = True
+    register(host)
+    assert host.nbi_config.claude_extension_tools_enabled is False
+    assert build_extension_mcp_tools(host, lambda: None) == ([], "")
+    assert _build_feature_policies_response({POLICY: policy}, host.nbi_config)[POLICY] == {
+        "enabled": False, "locked": True,
+    }
+
+
+def test_environment_override_of_user_choice_does_not_warn(monkeypatch, caplog):
+    monkeypatch.setenv(ENV, "force-on")
+
+    assert _resolve_claude_extension_tools_policy(ENV, "user-choice") == "force-on"
+    assert "user-choice is treated as off" not in caplog.text
 
 
 def test_capabilities_reports_locked_provision_gate():
@@ -192,6 +229,111 @@ def test_nested_composition_is_preserved(keyword):
     _, original = register(host)
     parameters = original.schema["function"]["parameters"]
     parameters["properties"]["limit"] = {keyword: [{"type": "integer"}, {"type": "number"}]}
+
+    tools, _ = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].input_schema == parameters
+
+
+@pytest.mark.parametrize("name", ["table name", "$filter", "@timestamp", "", "a" * 65, "도구", "name\n", "a/b"])
+def test_invalid_parameter_name_skips_only_its_tool(name, caplog):
+    host = make_host()
+    _, original = register(host, name="invalid_parameters")
+    parameters = {"type": "object", "properties": {name: {"type": "string"}}}
+    original.schema["function"]["parameters"] = parameters
+    register(host, extension="extension_b", name="valid_tool")
+
+    tools, instructions = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].name.startswith("valid_tool_")
+    assert "invalid_parameters" not in instructions
+    assert "Unsupported tool parameter name:" in caplog.text
+    assert repr(name) in caplog.text
+    assert "extension_a/example_tools/invalid_parameters" in caplog.text
+    assert original.schema["function"]["parameters"] == parameters
+
+
+@pytest.mark.parametrize("name", ["a", "a" * 64, "a.b-c_d", "0", "_", "-"])
+def test_supported_parameter_names_are_preserved(name):
+    host = make_host()
+    _, original = register(host)
+    parameters = {"type": "object", "properties": {name: {"type": "string"}}}
+    original.schema["function"]["parameters"] = parameters
+
+    tools, _ = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].input_schema == parameters
+
+
+@pytest.mark.parametrize("location", [
+    "properties", "items", "prefixItems", "contains", "additionalProperties",
+    "unevaluatedProperties", "unevaluatedItems", "propertyNames", "not",
+    "if", "then", "else", "contentSchema", "anyOf", "oneOf", "allOf",
+    "$defs", "definitions", "patternProperties", "dependentSchemas",
+])
+def test_invalid_nested_parameter_names_are_skipped(location, caplog):
+    host = make_host()
+    _, original = register(host, name="invalid_parameters")
+    leaf = {"type": "object", "properties": {"bad key": {"type": "string"}}}
+    if location in ("prefixItems", "anyOf", "oneOf", "allOf"):
+        nested = {location: [leaf]}
+    elif location in ("properties", "$defs", "definitions", "patternProperties", "dependentSchemas"):
+        nested = {location: {"child": leaf}}
+    else:
+        nested = {location: leaf}
+    parameters = {"type": "object", "properties": {"payload": nested}}
+    original.schema["function"]["parameters"] = parameters
+    register(host, extension="extension_b", name="valid_tool")
+
+    tools, instructions = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].name.startswith("valid_tool_")
+    assert "invalid_parameters" not in instructions
+    assert "Unsupported tool parameter name: 'bad key'" in caplog.text
+    assert original.schema["function"]["parameters"] == parameters
+
+
+@pytest.mark.parametrize("keyword", ["default", "examples", "enum", "const"])
+def test_parameter_name_validation_does_not_inspect_data(keyword):
+    host = make_host()
+    _, original = register(host)
+    data = {"properties": {"bad key": "example value"}}
+    parameters = {"type": "object", "properties": {"payload": {"type": "object"}},
+                  keyword: [data] if keyword in ("examples", "enum") else data}
+    original.schema["function"]["parameters"] = parameters
+
+    tools, _ = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].input_schema == parameters
+
+
+@pytest.mark.parametrize("keyword", ["$defs", "definitions", "patternProperties", "dependentSchemas"])
+def test_schema_map_names_are_not_parameter_names(keyword):
+    host = make_host()
+    _, original = register(host)
+    parameters = {"type": "object", "properties": {},
+                  keyword: {"bad key": {"type": "object", "properties": {"valid": {"type": "string"}}}}}
+    original.schema["function"]["parameters"] = parameters
+
+    tools, _ = build_extension_mcp_tools(host, lambda: None)
+
+    assert len(tools) == 1
+    assert tools[0].input_schema == parameters
+
+
+def test_schema_keyword_parameter_names_and_boolean_schemas_are_preserved():
+    host = make_host()
+    _, original = register(host)
+    parameters = {"type": "object", "properties": {
+        "properties": {"type": "object", "properties": {"items": True}},
+        "default": {"type": "string"}, "enum": {"type": "string"},
+    }, "additionalProperties": False}
+    original.schema["function"]["parameters"] = parameters
 
     tools, _ = build_extension_mcp_tools(host, lambda: None)
 

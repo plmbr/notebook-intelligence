@@ -18,6 +18,7 @@ EXTENSION_MCP_SERVER_NAME = "nbi_extensions"
 _MCP_TOOL_PREFIX = f"mcp__{EXTENSION_MCP_SERVER_NAME}__"
 _TOOL_NAME_LIMIT = 64
 _IDENTITY_DIGEST_LENGTH = 20
+_PROPERTY_NAME_PATTERN = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 
 
 @dataclass
@@ -34,6 +35,32 @@ def _tool_alias(extension_id: str, toolset_id: str, name: str) -> str:
     prefix_limit = _TOOL_NAME_LIMIT - len(_MCP_TOOL_PREFIX) - _IDENTITY_DIGEST_LENGTH - 1
     prefix = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:prefix_limit] or "tool"
     return f"{prefix}_{digest}"
+
+
+def _validate_property_names(parameters: dict) -> None:
+    """Check parameter names only at JSON Schema locations."""
+    pending = [parameters]
+    while pending:
+        schema = pending.pop()
+        if not isinstance(schema, dict):
+            continue
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for name in properties:
+                if not isinstance(name, str) or not _PROPERTY_NAME_PATTERN.fullmatch(name):
+                    raise ValueError(f"Unsupported tool parameter name: {name!r}")
+            pending.extend(properties.values())
+        for keyword in ("$defs", "definitions", "patternProperties", "dependentSchemas"):
+            value = schema.get(keyword)
+            if isinstance(value, dict):
+                pending.extend(value.values())
+        for keyword in (
+            "items", "prefixItems", "contains", "additionalProperties",
+            "unevaluatedProperties", "unevaluatedItems", "propertyNames",
+            "anyOf", "oneOf", "allOf", "not", "if", "then", "else", "contentSchema",
+        ):
+            value = schema.get(keyword)
+            pending.extend(value if isinstance(value, list) else [value])
 
 
 def _text_result(text: str, *, is_error: bool = False) -> dict:
@@ -101,6 +128,7 @@ def build_extension_mcp_tools(
                 continue
             names = []
             for tool in toolset_tools:
+                original_name = None
                 try:
                     original_name = tool.name
                     if not isinstance(original_name, str) or not original_name:
@@ -121,6 +149,7 @@ def build_extension_mcp_tools(
                     parameters.setdefault("type", "object")
                     parameters.setdefault("properties", {})
                     Draft202012Validator.check_schema(parameters)
+                    _validate_property_names(parameters)
                     description = tool.description
                     if not isinstance(description, str):
                         raise ValueError("Tool description must be a string")
@@ -131,7 +160,7 @@ def build_extension_mcp_tools(
                         handler=_tool_handler(host, get_turn, extension_id, toolset, tool),
                     )
                 except Exception:
-                    log.warning("Skipping invalid Claude extension tool in %s/%s", extension_id, toolset_id, exc_info=True)
+                    log.warning("Skipping invalid Claude extension tool in %s/%s/%s", extension_id, toolset_id, original_name, exc_info=True)
                     continue
                 aliases.add(alias)
                 tools.append(sdk_tool)

@@ -258,7 +258,7 @@ Most settings panel toggles can be locked by org administrators. Two shapes:
 | `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`      | "Remember conversation history"                                                                                                                                                                                                                                                                                                          |
 | `NBI_CLAUDE_CODE_TOOLS_POLICY`                 | "Claude Code tools"                                                                                                                                                                                                                                                                                                                      |
 | `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`           | "Jupyter UI tools"                                                                                                                                                                                                                                                                                                                       |
-| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`    | Registered NBI extension toolsets in Claude mode (admin-only; `on` / `off` or `force-on` / `force-off`, case-insensitive, default `off`; no UI toggle or automatic approval)                                                                                                                                                             |
+| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`    | Registered NBI extension toolsets in Claude mode (admin-only; `on` / `off` or `force-on` / `force-off`, case-insensitive, default `off`; `user-choice` warns and acts as `off`; no UI toggle or automatic approval)                                                                                                                      |
 | `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`        | Setting source: User                                                                                                                                                                                                                                                                                                                     |
 | `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`     | Setting source: Project                                                                                                                                                                                                                                                                                                                  |
 | `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`         | "Remember my GitHub Copilot access token"                                                                                                                                                                                                                                                                                                |
@@ -290,12 +290,16 @@ Per-user preferences (default on for the cell-output features) live in `config.j
 `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` controls whether Claude can use
 valid toolsets registered by NBI extensions. This admin-only gate defaults to
 `off` and accepts `on` / `force-on` or `off` / `force-off`, case-insensitively;
-`user-choice` is rejected. When enabled, NBI provides the tools through the
+`user-choice` logs a warning and is treated as `off`, keeping the gate
+admin-only. Other invalid values are rejected. When enabled, NBI provides the
+tools through the
 in-process `nbi_extensions` MCP server after extension registration. Tools use
 Claude's existing approval flow; the gate does not grant automatic approval.
-Invalid tool definitions and toolsets are skipped and logged. If extension
-MCP setup fails, Claude connects without the extension server or its
-instructions. The generated server is not persisted to user MCP settings.
+Invalid tool definitions and toolsets are skipped and logged. Parameter names
+in top-level and nested object schemas must match `^[a-zA-Z0-9_.-]{1,64}$`;
+tools with unsupported names are skipped. If extension MCP setup fails, Claude
+connects without the extension server or its instructions. The generated
+server is not persisted to user MCP settings.
 Extension-specific enable flags still apply, and changes require a JupyterLab
 server restart. See [the admin guide](docs/admin-guide.md#providing-nbi-extension-tools-to-claude-mode)
 for configuration, schema restrictions, and error handling.
