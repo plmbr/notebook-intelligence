@@ -190,7 +190,7 @@ Dedicated image results, such as figures delivered through image response events
 
 ## API-key handling
 
-By default, custom-provider API keys (Anthropic, OpenAI-compatible, LiteLLM-compatible) are stored plaintext in `~/.jupyter/nbi/config.json`. This is acceptable for single-tenant developer workstations and unacceptable for multi-tenant clusters.
+By default, custom-provider API keys (Anthropic, OpenAI-compatible, LiteLLM-compatible) are stored plaintext in `~/.jupyter/nbi/config.json`. The Settings dialog never receives a stored key: the server sends `********` in its place and keeps the stored key when the mask is saved back unchanged. A mask saved back with a different `base_url` is not restored: the key was stored for the old address, so it is cleared and has to be entered again. A key typed together with the new address is kept. This is acceptable for single-tenant developer workstations and unacceptable for multi-tenant clusters.
 
 Recommended approach for clusters:
 
@@ -199,6 +199,10 @@ Recommended approach for clusters:
 - **Don't commit `config.json`.** Even the env-prefix base config should not contain keys; pull keys from env at spawn.
 
 `${ENV_VAR}`-style interpolation inside `config.json` is not currently supported. Tracked as a feature request.
+
+### MCP server credentials
+
+Tokens in an MCP server's `env` or `headers` are stored in plaintext: in `mcp.json` for NBI's own MCP Servers tab, and in Claude's own config (`~/.claude.json` or `.mcp.json`) for the Claude-mode MCP Servers tab. NBI never sends those values to the browser in clear text. The Claude-mode server list masks them, and the `mcp.json` editor masks credential-named values and keeps the stored value when the mask is saved back. If a save changes a server's `url`, `command`, `args` or an `env` value that names an address (a host or proxy setting, for example, even one with a login) and leaves a mask in place, NBI refuses it; enter the value again for the new destination. Values in `url` and `args` are shown as stored, so keep tokens in `env` or `headers`. A token pasted next to the mask replaces it, and asterisks left from a partly deleted mask keep the stored value.
 
 ---
 
