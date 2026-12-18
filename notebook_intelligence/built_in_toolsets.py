@@ -14,7 +14,9 @@ import os
 import fnmatch
 
 from notebook_intelligence.util import (
+    SAVE_NOTEBOOK_SUCCESS,
     get_jupyter_root_dir,
+    notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
 )
@@ -453,9 +455,10 @@ async def save_notebook(**args) -> str:
     """Save the changes in active notebook to disk.
     """
     response: ChatResponse = args["response"]
-    ui_cmd_response = await response.run_ui_command('docmanager:save')
-
-    return f"Saved the notebook"
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
+    if ui_cmd_response == SAVE_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("save the notebook", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool

@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2360,9 +2360,11 @@ async def save_notebook(args) -> str:
     """Save the changes in active notebook to disk.
     """
     response: ChatResponse = get_current_response()
-    ui_cmd_response = await response.run_ui_command('docmanager:save')
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
 
-    return tool_text_response(f"Saved the notebook")
+    if ui_cmd_response == SAVE_NOTEBOOK_SUCCESS:
+        return tool_text_response(ui_cmd_response)
+    return tool_text_response(notebook_unavailable_error("save the notebook", ui_cmd_response), is_error=True)
 
 @tool("run-command-in-jupyter-terminal", "Runs a shell command in a Jupyter terminal within working_directory.", {"command": str, "working_directory": str})
 async def run_command_in_jupyter_terminal(args) -> str:

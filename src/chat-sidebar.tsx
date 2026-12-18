@@ -16,7 +16,10 @@ import { UUID } from '@lumino/coreutils';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 
 import { NBIAPI, GitHubCopilotLoginStatus } from './api';
-import { injectTaskTargetNotebook } from './task-target-notebook';
+import {
+  injectTaskTargetNotebook,
+  taskTargetPathAfterCommand
+} from './task-target-notebook';
 import {
   executeResponseStreamCommand,
   RESPONSE_BUTTON_COMMAND_ALLOWLIST,
@@ -3383,6 +3386,12 @@ function SidebarComponent(props: any) {
             } catch (error) {
               result = `Error executing command: ${error}`;
             }
+            taskTargetNotebookPathRef.current = taskTargetPathAfterCommand(
+              response.data.commandId,
+              patchedArgs,
+              result,
+              taskTargetNotebookPathRef.current
+            );
 
             const data = {
               callback_id: response.data.callback_id,
@@ -3906,6 +3915,12 @@ function SidebarComponent(props: any) {
             } catch (error) {
               result = `Error executing command: ${error}`;
             }
+            taskTargetNotebookPathRef.current = taskTargetPathAfterCommand(
+              response.data.commandId,
+              patchedArgs,
+              result,
+              taskTargetNotebookPathRef.current
+            );
 
             const data = {
               callback_id: response.data.callback_id,
