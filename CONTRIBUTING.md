@@ -129,6 +129,9 @@ You'll need Node.js 18 or newer to build the frontend. The `jlpm` command is Jup
 # Install the package in development mode.
 pip install -e "."
 
+# Make sure JupyterLab can serve the linked extension (see below).
+pip install -U "jupyter_server>=2.21.1" "jupyterlab_server>=2.28.1"
+
 # Link the development version of the extension with JupyterLab.
 jupyter labextension develop . --overwrite
 
@@ -138,6 +141,8 @@ jupyter server extension enable notebook_intelligence
 # Build the TypeScript source.
 jlpm build
 ```
+
+`jupyter labextension develop` links the extension into JupyterLab with a symlink to `notebook_intelligence/labextension`. Since tornado 6.5.9, the static file handler refuses to follow a symlink out of the directory it serves unless it is told to, and only `jupyter_server` 2.21.1 with `jupyterlab_server` 2.28.1 or later tell it to for linked extensions. With older versions the link is served as a 403: the NBI sidebar never appears, the browser console logs a warning (not an error, so an Errors-only console filter hides it) reading `Failed to create module: package: @plmbr/notebook-intelligence; module: ./extension`, and the server log shows `403 GET /lab/extensions/@plmbr/notebook-intelligence/static/remoteEntry.<hash>.js ... is not in root static directory`. Upgrading those two packages, as above, fixes it. No server setting can do the same, because the handler's options are fixed in `jupyterlab_server`.
 
 Run JupyterLab and the watch loop in two terminals to pick up source changes automatically:
 
