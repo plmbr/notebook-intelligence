@@ -14,6 +14,8 @@ import os
 import fnmatch
 
 from notebook_intelligence.util import (
+    RENAME_NOTEBOOK_SUCCESS,
+    SAVE_NOTEBOOK_SUCCESS,
     get_jupyter_root_dir,
     notebook_unavailable_error,
     redact_env_secrets,
@@ -311,7 +313,9 @@ async def rename_notebook(new_name: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': new_name})
-    return str(ui_cmd_response)
+    if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") else f"Error: {ui_cmd_response}"
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -418,6 +422,8 @@ async def delete_cell(cell_index: int, **args) -> str:
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": cell_index})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("delete the cell", ui_cmd_response)
 
     return f"Deleted the cell at index: {cell_index}"
 
@@ -433,8 +439,10 @@ async def insert_cell(cell_index: int, cell_type: str, source: str, **args) -> s
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": cell_index, "cellType": cell_type, "source": source})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("insert the cell", ui_cmd_response)
 
-    return str(ui_cmd_response)
+    return f"Inserted a {cell_type} cell at index: {cell_index}"
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -457,8 +465,9 @@ async def save_notebook(**args) -> str:
     """
     response: ChatResponse = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
-
-    return str(ui_cmd_response)
+    if ui_cmd_response == SAVE_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("save the notebook", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool

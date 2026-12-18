@@ -103,7 +103,7 @@ export namespace CommandIDs {
 
 /**
  * Ids the backend drives through `RunUICommand`, which executes with no user
- * interaction. Includes two JupyterLab built-ins the tools legitimately use,
+ * interaction. Includes one JupyterLab built-in the tools legitimately use,
  * so this is deliberately not "every value in `CommandIDs`" (17 of those are
  * frontend-only and never arrive over the wire).
  */

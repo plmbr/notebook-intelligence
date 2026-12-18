@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2198,7 +2198,10 @@ async def rename_notebook(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': args['new_name']})
-    return tool_text_response(ui_cmd_response)
+    if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
+        return tool_text_response(ui_cmd_response)
+    error = notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") else f"Error: {ui_cmd_response}"
+    return tool_text_response(error, is_error=True)
 
 @tool("add-markdown-cell", "Adds a markdown cell to the notebook.", {"source": str})
 async def add_markdown_cell(args) -> str:
@@ -2327,6 +2330,8 @@ async def delete_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": args['cell_index']})
+    if ui_cmd_response is not True:
+        return tool_text_response(notebook_unavailable_error("delete the cell", ui_cmd_response), is_error=True)
 
     return tool_text_response(f"Deleted the cell at index: {args['cell_index']}")
 
@@ -2341,8 +2346,10 @@ async def insert_cell(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    if ui_cmd_response is not True:
+        return tool_text_response(notebook_unavailable_error("insert the cell", ui_cmd_response), is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(f"Inserted a {args['cell_type']} cell at index: {args['cell_index']}")
 
 @tool("run-cell", "Runs the cell at zero-based index.", {"cell_index": int})
 async def run_cell(args) -> str:
@@ -2364,7 +2371,9 @@ async def save_notebook(args) -> str:
     response: ChatResponse = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
 
-    return tool_text_response(str(ui_cmd_response), is_error=str(ui_cmd_response).startswith("Error"))
+    if ui_cmd_response == SAVE_NOTEBOOK_SUCCESS:
+        return tool_text_response(ui_cmd_response)
+    return tool_text_response(notebook_unavailable_error("save the notebook", ui_cmd_response), is_error=True)
 
 @tool("run-command-in-jupyter-terminal", "Runs a shell command in a Jupyter terminal within working_directory.", {"command": str, "working_directory": str})
 async def run_command_in_jupyter_terminal(args) -> str:

@@ -62,12 +62,17 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
  * creating it failed, notebook edits are refused rather than falling back
  * to the original notebook.
  *
+ * Notebooks the agent opens with `docmanager:open` become the target too.
+ *
  * One instance per request, so concurrent requests (the sidebar and the
- * notebook toolbar) cannot retarget each other.
+ * notebook toolbar) cannot retarget each other. `run` executes the
+ * request's commands one at a time, so a cell edit sent alongside a
+ * create waits for the new notebook instead of landing in the old one.
  */
 export class TaskNotebookTarget {
   private _path: string | null;
   private _unavailable = false;
+  private _queue: Promise<unknown> = Promise.resolve();
 
   constructor(activeFilePath: string | null | undefined) {
     this._path = activeFilePath?.endsWith('.ipynb') ? activeFilePath : null;
@@ -75,6 +80,37 @@ export class TaskNotebookTarget {
 
   get path(): string | null {
     return this._path;
+  }
+
+  /**
+   * Run one UI command for this request: wait for the request's earlier
+   * commands, then prepare, execute and record it. Returns the command's
+   * result, or the refusal text when it was not run.
+   */
+  run(
+    commandId: string,
+    args: Record<string, unknown> | undefined,
+    execute: (
+      commandId: string,
+      args: Record<string, unknown> | undefined
+    ) => Promise<unknown>
+  ): Promise<unknown> {
+    const result = this._queue.then(async () => {
+      const prepared = this.prepare(commandId, args);
+      if ('error' in prepared) {
+        return prepared.error;
+      }
+      let value: unknown;
+      try {
+        value = await execute(commandId, prepared.args);
+      } catch (error) {
+        value = `Error executing command: ${error}`;
+      }
+      this.record(commandId, prepared.args, value);
+      return value;
+    });
+    this._queue = result.catch(() => undefined);
+    return result;
   }
 
   /**
@@ -92,7 +128,7 @@ export class TaskNotebookTarget {
     ) {
       return {
         error:
-          'Error: the notebook this request tried to create is not available, so no notebook was changed.'
+          'Error: the notebook this request tried to create is not available, so no notebook was changed. Create it again, or open the notebook to edit.'
       };
     }
     return { args: injectTaskTargetNotebook(commandId, args, this._path) };
@@ -114,6 +150,18 @@ export class TaskNotebookTarget {
         this._path = null;
         this._unavailable = true;
       }
+      return;
+    }
+    if (
+      commandId === 'docmanager:open' &&
+      typeof args?.path === 'string' &&
+      args.path.endsWith('.ipynb') &&
+      result !== undefined &&
+      result !== null &&
+      !(typeof result === 'string' && result.startsWith('Error'))
+    ) {
+      this._path = args.path;
+      this._unavailable = false;
       return;
     }
     if (

@@ -1482,7 +1482,10 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             format: 'json',
             type: 'notebook'
           });
-          docManager.openOrReveal(newNBFile.path);
+          const newNBWidget = docManager.openOrReveal(newNBFile.path);
+          // Cells added before the file finishes loading are replaced by
+          // the load, so the agent's next edit must wait for it.
+          await newNBWidget?.context.ready;
 
           await waitForFileToBeActive(newNBFile.path);
 
@@ -1718,6 +1721,8 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         }
         try {
           await np.context.save();
+          // docmanager:save, which this replaces, also checkpoints.
+          await np.context.createCheckpoint();
           return 'Saved the notebook';
         } catch (error) {
           return `Error: failed to save the notebook: ${error}`;

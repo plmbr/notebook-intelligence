@@ -3348,34 +3348,25 @@ function SidebarComponent(props: any) {
             });
           } else if (response.type === BackendMessageType.RunUICommand) {
             const messageId = response.id;
-            const prepared = taskTarget.prepare(
-              response.data.commandId,
-              response.data.args
-            );
             // `unknown` rather than `string`: a JupyterLab command can
             // resolve to an object or undefined, and this value only goes
             // on to `|| 'void'` and JSON. Upstream reached the same runtime
-            // value through `execute`'s `any`.
-            let result: unknown = 'void';
-            if ('error' in prepared) {
-              result = prepared.error;
-            } else {
-              // This branch executes with no user interaction, so an id the
-              // backend never sends is refused rather than run (#441). The
-              // refusal travels back on the callback so a caller waiting on
-              // the result gets an answer instead of hanging.
-              try {
-                result = await executeResponseStreamCommand(
-                  (id, commandArgs) => app.commands.execute(id, commandArgs),
-                  response.data.commandId,
-                  prepared.args,
+            // value through `execute`'s `any`. This branch executes with no
+            // user interaction, so an id the backend never sends is refused
+            // rather than run (#441). The refusal travels back on the
+            // callback so a caller waiting on the result gets an answer
+            // instead of hanging.
+            const result: unknown = await taskTarget.run(
+              response.data.commandId,
+              response.data.args,
+              (commandId, commandArgs) =>
+                executeResponseStreamCommand(
+                  (id, executeArgs) => app.commands.execute(id, executeArgs),
+                  commandId,
+                  commandArgs,
                   RUN_UI_COMMAND_ALLOWLIST
-                );
-              } catch (error) {
-                result = `Error executing command: ${error}`;
-              }
-              taskTarget.record(response.data.commandId, prepared.args, result);
-            }
+                )
+            );
 
             const data = {
               callback_id: response.data.callback_id,
@@ -3878,29 +3869,20 @@ function SidebarComponent(props: any) {
             emitProgress(false, streamError);
           } else if (response.type === BackendMessageType.RunUICommand) {
             const runUiMessageId = response.id;
-            const prepared = taskTarget.prepare(
+            // Same gate as the other RunUICommand branch above; this one
+            // reaches the app through props (#441).
+            const result: unknown = await taskTarget.run(
               response.data.commandId,
-              response.data.args
-            );
-            let result: unknown = 'void';
-            if ('error' in prepared) {
-              result = prepared.error;
-            } else {
-              // Same gate as the other RunUICommand branch above; this one
-              // reaches the app through props (#441).
-              try {
-                result = await executeResponseStreamCommand(
-                  (id, commandArgs) =>
-                    props.getApp().commands.execute(id, commandArgs),
-                  response.data.commandId,
-                  prepared.args,
+              response.data.args,
+              (commandId, commandArgs) =>
+                executeResponseStreamCommand(
+                  (id, executeArgs) =>
+                    props.getApp().commands.execute(id, executeArgs),
+                  commandId,
+                  commandArgs,
                   RUN_UI_COMMAND_ALLOWLIST
-                );
-              } catch (error) {
-                result = `Error executing command: ${error}`;
-              }
-              taskTarget.record(response.data.commandId, prepared.args, result);
-            }
+                )
+            );
 
             const data = {
               callback_id: response.data.callback_id,

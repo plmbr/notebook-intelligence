@@ -722,6 +722,11 @@ class ThreadSafeWebSocketConnector():
     self.io_loop.asyncio_loop.call_soon_threadsafe(callback, *args)
 
 
+# Success answers of the rename-notebook and save-notebook frontend commands.
+RENAME_NOTEBOOK_SUCCESS = "Successfully renamed notebook"
+SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
+
+
 def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
     """Tool text for a notebook UI command that did not confirm its edit.
 
@@ -730,4 +735,4 @@ def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
     """
     if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
         return ui_cmd_response
-    return f"Error: could not {action}. The target notebook may have been closed."
+    return f"Error: could not {action}. No notebook was found: it may have been closed, or none is open."

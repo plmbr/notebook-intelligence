@@ -219,3 +219,91 @@ describe('renamedNotebookPath', () => {
     expect(renamedNotebookPath('Untitled.ipynb', 'x.ipynb')).toBe('x.ipynb');
   });
 });
+
+describe('TaskNotebookTarget.run (#555)', () => {
+  const ADD_CODE = CommandIDs.addCodeCellToActiveNotebook;
+  const CREATE = CommandIDs.createNewNotebook;
+
+  it('waits for a pending create before preparing the next edit', async () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    let finishCreate: (value: unknown) => void = () => undefined;
+    const calls: Array<[string, unknown]> = [];
+    const execute = jest.fn((commandId: string, args: unknown) => {
+      calls.push([commandId, args]);
+      if (commandId === CREATE) {
+        return new Promise(resolve => {
+          finishCreate = resolve;
+        });
+      }
+      return Promise.resolve({ cellIndex: 0 });
+    });
+
+    // Sent together, as parallel tool calls would be.
+    const create = target.run(CREATE, {}, execute);
+    const add = target.run(ADD_CODE, { source: 'x' }, execute);
+    await Promise.resolve();
+    expect(calls).toEqual([[CREATE, {}]]);
+
+    finishCreate({ path: 'b.ipynb' });
+    await expect(create).resolves.toEqual({ path: 'b.ipynb' });
+    await expect(add).resolves.toEqual({ cellIndex: 0 });
+    expect(calls[1]).toEqual([
+      ADD_CODE,
+      { source: 'x', notebookPath: 'b.ipynb' }
+    ]);
+  });
+
+  it('does not execute a refused command', async () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    const execute = jest.fn().mockRejectedValueOnce(new Error('no kernel'));
+
+    await expect(target.run(CREATE, {}, execute)).resolves.toBe(
+      'Error executing command: Error: no kernel'
+    );
+    const result = await target.run(ADD_CODE, { source: 'x' }, execute);
+
+    expect(result).toMatch(/^Error: the notebook this request tried to create/);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps running after a command throws', async () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    const execute = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({ cellIndex: 1 });
+
+    await target.run(ADD_CODE, { source: 'x' }, execute);
+    await expect(
+      target.run(ADD_CODE, { source: 'y' }, execute)
+    ).resolves.toEqual({ cellIndex: 1 });
+  });
+
+  it('follows a notebook the agent opens, and lifts a failed-create block', async () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    target.record(CREATE, {}, 'void');
+    const execute = jest.fn().mockResolvedValue({ widget: true });
+
+    await target.run('docmanager:open', { path: 'b.ipynb' }, execute);
+
+    expect(target.path).toBe('b.ipynb');
+    expect(target.prepare(ADD_CODE, {})).toEqual({
+      args: { notebookPath: 'b.ipynb' }
+    });
+  });
+
+  it('ignores opening a non-notebook file or a failed open', async () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    await target.run(
+      'docmanager:open',
+      { path: 'notes.md' },
+      jest.fn().mockResolvedValue({})
+    );
+    await target.run(
+      'docmanager:open',
+      { path: 'b.ipynb' },
+      jest.fn().mockRejectedValue(new Error('missing'))
+    );
+    expect(target.path).toBe('a.ipynb');
+  });
+});
