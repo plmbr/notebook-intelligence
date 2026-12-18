@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2184,7 +2184,9 @@ async def create_new_notebook(args) -> str:
         'notebook-intelligence:create-new-notebook',
         {'code': '', 'language': language, 'kernelName': kernel_name}
     )
-    file_path = ui_cmd_response['path']
+    file_path = ui_cmd_response.get('path') if isinstance(ui_cmd_response, dict) else None
+    if not isinstance(file_path, str) or not file_path:
+        return tool_text_response(f"Error: could not create the notebook: {ui_cmd_response}", is_error=True)
 
     return tool_text_response(f"Created new notebook at {file_path}")
 
@@ -2209,7 +2211,7 @@ async def add_markdown_cell(args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return tool_text_response(f"Added markdown cell at index {cell_index}")
-    return tool_text_response(f"Added markdown cell to notebook")
+    return tool_text_response(notebook_unavailable_error("add the markdown cell", ui_cmd_response), is_error=True)
 
 @tool("add-code-cell", "Adds a code cell to the notebook.", {"source": str})
 async def add_code_cell(args) -> str:
@@ -2222,7 +2224,7 @@ async def add_code_cell(args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return tool_text_response(f"Added code cell at index {cell_index}")
-    return tool_text_response(f"Added code cell to notebook")
+    return tool_text_response(notebook_unavailable_error("add the code cell", ui_cmd_response), is_error=True)
 
 @tool("get-number-of-cells", "Gets the number of cells in the notebook.", {})
 async def get_number_of_cells(args) -> str:
@@ -2360,9 +2362,9 @@ async def save_notebook(args) -> str:
     """Save the changes in active notebook to disk.
     """
     response: ChatResponse = get_current_response()
-    ui_cmd_response = await response.run_ui_command('docmanager:save')
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
 
-    return tool_text_response(f"Saved the notebook")
+    return tool_text_response(str(ui_cmd_response), is_error=str(ui_cmd_response).startswith("Error"))
 
 @tool("run-command-in-jupyter-terminal", "Runs a shell command in a Jupyter terminal within working_directory.", {"command": str, "working_directory": str})
 async def run_command_in_jupyter_terminal(args) -> str:

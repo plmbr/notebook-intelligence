@@ -32,6 +32,10 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import {
+  RENAME_NOTEBOOK_SUCCESS,
+  renamedNotebookPath
+} from './task-target-notebook';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -1473,7 +1477,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             });
           }
 
-          contents.save(newNBFile.path, {
+          await contents.save(newNBFile.path, {
             content: nbFileContent,
             format: 'json',
             type: 'notebook'
@@ -1686,27 +1690,37 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
 
     app.commands.addCommand(CommandIDs.renameNotebook, {
       execute: async args => {
-        const activeWidget = app.shell.currentWidget;
-        if (activeWidget instanceof NotebookPanel) {
-          const oldPath = activeWidget.context.path;
-          const oldParentPath = path.dirname(oldPath);
-          let newPath = path.join(oldParentPath, args.newName as string);
-          if (path.extname(newPath) !== '.ipynb') {
-            newPath += '.ipynb';
-          }
-
-          if (path.dirname(newPath) !== oldParentPath) {
-            return 'Failed to rename notebook. New path is outside the old parent directory';
-          }
-
-          try {
-            await app.serviceManager.contents.rename(oldPath, newPath);
-            return 'Successfully renamed notebook';
-          } catch (error) {
-            return `Failed to rename notebook: ${error}`;
-          }
-        } else {
+        const np = resolveTargetNotebook(args);
+        if (!np) {
           return 'Cannot rename non notebook files';
+        }
+        const oldPath = np.context.path;
+        const newPath = renamedNotebookPath(oldPath, args.newName as string);
+
+        if (path.dirname(newPath) !== path.dirname(oldPath)) {
+          return 'Failed to rename notebook. New path is outside the old parent directory';
+        }
+
+        try {
+          await app.serviceManager.contents.rename(oldPath, newPath);
+          return RENAME_NOTEBOOK_SUCCESS;
+        } catch (error) {
+          return `Failed to rename notebook: ${error}`;
+        }
+      }
+    });
+
+    app.commands.addCommand(CommandIDs.saveNotebook, {
+      execute: async args => {
+        const np = resolveTargetNotebook(args);
+        if (!np) {
+          return 'Error: could not find the notebook to save.';
+        }
+        try {
+          await np.context.save();
+          return 'Saved the notebook';
+        } catch (error) {
+          return `Error: failed to save the notebook: ${error}`;
         }
       }
     });

@@ -3,7 +3,10 @@
 import { CommandIDs } from '../../src/command-ids';
 import {
   NOTEBOOK_TARGETED_COMMAND_IDS,
-  injectTaskTargetNotebook
+  RENAME_NOTEBOOK_SUCCESS,
+  TaskNotebookTarget,
+  injectTaskTargetNotebook,
+  renamedNotebookPath
 } from '../../src/task-target-notebook';
 
 const RUN_CELL = CommandIDs.runCellAtIndex;
@@ -95,5 +98,124 @@ describe('NOTEBOOK_TARGETED_COMMAND_IDS', () => {
     expect(
       NOTEBOOK_TARGETED_COMMAND_IDS.has(CommandIDs.runCommandInTerminal)
     ).toBe(false);
+  });
+});
+
+describe('TaskNotebookTarget (#555)', () => {
+  const ADD_CODE = CommandIDs.addCodeCellToActiveNotebook;
+  const CREATE = CommandIDs.createNewNotebook;
+  const RENAME = CommandIDs.renameNotebook;
+  const SAVE = CommandIDs.saveNotebook;
+
+  const argsFor = (
+    target: TaskNotebookTarget,
+    commandId: string,
+    args?: Record<string, unknown>
+  ) => {
+    const prepared = target.prepare(commandId, args);
+    if ('error' in prepared) {
+      throw new Error(prepared.error);
+    }
+    return prepared.args;
+  };
+
+  it('starts on the notebook active when the request was sent', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    expect(argsFor(target, ADD_CODE, { source: 'x' })).toEqual({
+      source: 'x',
+      notebookPath: 'a.ipynb'
+    });
+  });
+
+  it('ignores a non-notebook starting document', () => {
+    const target = new TaskNotebookTarget('script.py');
+    expect(target.path).toBeNull();
+    expect(argsFor(target, ADD_CODE, { source: 'x' })).toEqual({
+      source: 'x'
+    });
+  });
+
+  it('sends cell edits to a notebook the request created', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    const createArgs = argsFor(target, CREATE, { code: '' });
+    // Creating is not notebook-targeted, so it does not carry A's path.
+    expect(createArgs).toEqual({ code: '' });
+    target.record(CREATE, createArgs, { path: 'Untitled1.ipynb' });
+
+    expect(argsFor(target, ADD_CODE, { source: 'x' })).toEqual({
+      source: 'x',
+      notebookPath: 'Untitled1.ipynb'
+    });
+    expect(argsFor(target, SAVE, {})).toEqual({
+      notebookPath: 'Untitled1.ipynb'
+    });
+  });
+
+  it('follows the created notebook through a rename', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    target.record(CREATE, {}, { path: 'work/Untitled1.ipynb' });
+    const renameArgs = argsFor(target, RENAME, { newName: 'analysis' });
+    expect(renameArgs).toEqual({
+      newName: 'analysis',
+      notebookPath: 'work/Untitled1.ipynb'
+    });
+    target.record(RENAME, renameArgs, RENAME_NOTEBOOK_SUCCESS);
+
+    expect(target.path).toBe('work/analysis.ipynb');
+  });
+
+  it('keeps the path when a rename fails', () => {
+    const target = new TaskNotebookTarget('b.ipynb');
+    const renameArgs = argsFor(target, RENAME, { newName: '../x' });
+    target.record(
+      RENAME,
+      renameArgs,
+      'Failed to rename notebook. New path is outside the old parent directory'
+    );
+    expect(target.path).toBe('b.ipynb');
+  });
+
+  it.each([
+    ['an error string', 'Error executing command: boom'],
+    ['no result', 'void'],
+    ['a result without a path', {}]
+  ])('refuses notebook edits after creation returned %s', (_label, result) => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    target.record(CREATE, {}, result);
+
+    const prepared = target.prepare(ADD_CODE, { source: 'x' });
+    expect(prepared).toEqual({
+      error: expect.stringMatching(/not available/)
+    });
+    // Commands that do not edit a notebook still run.
+    expect(target.prepare(CommandIDs.runCommandInTerminal, {})).toEqual({
+      args: {}
+    });
+  });
+
+  it('still honours an explicit notebookPath after a failed creation', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    target.record(CREATE, {}, 'void');
+    expect(
+      argsFor(target, ADD_CODE, { source: 'x', notebookPath: 'c.ipynb' })
+    ).toEqual({ source: 'x', notebookPath: 'c.ipynb' });
+  });
+
+  it('keeps separate requests independent', () => {
+    const first = new TaskNotebookTarget('a.ipynb');
+    const second = new TaskNotebookTarget('c.ipynb');
+    first.record(CREATE, {}, { path: 'b.ipynb' });
+
+    expect(first.path).toBe('b.ipynb');
+    expect(second.path).toBe('c.ipynb');
+  });
+});
+
+describe('renamedNotebookPath', () => {
+  it('keeps the parent directory and adds the extension', () => {
+    expect(renamedNotebookPath('work/Untitled.ipynb', 'analysis')).toBe(
+      'work/analysis.ipynb'
+    );
+    expect(renamedNotebookPath('Untitled.ipynb', 'x.ipynb')).toBe('x.ipynb');
   });
 });

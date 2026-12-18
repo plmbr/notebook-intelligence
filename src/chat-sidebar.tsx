@@ -16,7 +16,7 @@ import { UUID } from '@lumino/coreutils';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 
 import { NBIAPI, GitHubCopilotLoginStatus } from './api';
-import { injectTaskTargetNotebook } from './task-target-notebook';
+import { TaskNotebookTarget } from './task-target-notebook';
 import {
   executeResponseStreamCommand,
   RESPONSE_BUTTON_COMMAND_ALLOWLIST,
@@ -1468,11 +1468,6 @@ function SidebarComponent(props: any) {
   // walk can't land stale results on a reopened picker.
   const workspaceFilesLoadingRef = useRef(false);
   const workspaceScanGenerationRef = useRef(0);
-  // Path of the notebook that was active when the current agent task
-  // started. Threaded into every notebook-cell RunUICommand so tools keep
-  // targeting the right notebook after the user switches tabs mid-task
-  // (issue #252). Cleared / reset on every new chat submission.
-  const taskTargetNotebookPathRef = useRef<string | null>(null);
 
   // Progress-feedback state for the "Generating" indicator.
   // `elapsedSeconds` ticks every 1s while a request is in flight (so the
@@ -3146,15 +3141,9 @@ function SidebarComponent(props: any) {
     registerInFlightTurn(inFlightMessageIds.current, turnMessageId);
 
     const activeDocInfo: IActiveDocumentInfo = props.getActiveDocumentInfo();
-    // Snapshot the active notebook so cell-targeting tools the agent fires
-    // later in this run keep hitting the right notebook even after the
-    // user switches tabs (issue #252). Non-notebook contexts clear the
-    // ref so a stale path from a previous run doesn't bleed through.
-    taskTargetNotebookPathRef.current = activeDocInfo?.filePath?.endsWith(
-      '.ipynb'
-    )
-      ? activeDocInfo.filePath
-      : null;
+    // The notebook this request's cell tools edit, held per request so a
+    // tab switch or another request cannot retarget it (#252, #555).
+    const taskTarget = new TaskNotebookTarget(activeDocInfo?.filePath);
     const extractedPrompt = submitPrompt;
     const contents: IChatMessageContent[] = [];
     // One id for this turn's response message, reused on every streamed delta.
@@ -3359,29 +3348,33 @@ function SidebarComponent(props: any) {
             });
           } else if (response.type === BackendMessageType.RunUICommand) {
             const messageId = response.id;
-            const patchedArgs = injectTaskTargetNotebook(
+            const prepared = taskTarget.prepare(
               response.data.commandId,
-              response.data.args,
-              taskTargetNotebookPathRef.current
+              response.data.args
             );
             // `unknown` rather than `string`: a JupyterLab command can
             // resolve to an object or undefined, and this value only goes
             // on to `|| 'void'` and JSON. Upstream reached the same runtime
             // value through `execute`'s `any`.
             let result: unknown = 'void';
-            // This branch executes with no user interaction, so an id the
-            // backend never sends is refused rather than run (#441). The
-            // refusal travels back on the callback so a caller waiting on
-            // the result gets an answer instead of hanging.
-            try {
-              result = await executeResponseStreamCommand(
-                (id, commandArgs) => app.commands.execute(id, commandArgs),
-                response.data.commandId,
-                patchedArgs,
-                RUN_UI_COMMAND_ALLOWLIST
-              );
-            } catch (error) {
-              result = `Error executing command: ${error}`;
+            if ('error' in prepared) {
+              result = prepared.error;
+            } else {
+              // This branch executes with no user interaction, so an id the
+              // backend never sends is refused rather than run (#441). The
+              // refusal travels back on the callback so a caller waiting on
+              // the result gets an answer instead of hanging.
+              try {
+                result = await executeResponseStreamCommand(
+                  (id, commandArgs) => app.commands.execute(id, commandArgs),
+                  response.data.commandId,
+                  prepared.args,
+                  RUN_UI_COMMAND_ALLOWLIST
+                );
+              } catch (error) {
+                result = `Error executing command: ${error}`;
+              }
+              taskTarget.record(response.data.commandId, prepared.args, result);
             }
 
             const data = {
@@ -3752,15 +3745,13 @@ function SidebarComponent(props: any) {
         );
       };
       emitProgress(true);
-      // Snapshot the notebook the agent should target for this externally-
-      // triggered request (e.g., notebook-toolbar generation). The
-      // `RunUICommand` handler below uses this for the same tab-switch
-      // resilience covered by the main submit flow (issue #252).
+      // Same per-request notebook target as the main submit flow, for
+      // externally-triggered requests such as notebook-toolbar generation
+      // (#252, #555).
       const externalActiveDocInfo = props.getActiveDocumentInfo();
-      taskTargetNotebookPathRef.current =
-        externalActiveDocInfo?.filePath?.endsWith('.ipynb')
-          ? externalActiveDocInfo.filePath
-          : null;
+      const taskTarget = new TaskNotebookTarget(
+        externalActiveDocInfo?.filePath
+      );
       request.language = request.language || externalActiveDocInfo?.language;
       request.kernelName =
         request.kernelName || externalActiveDocInfo?.kernelName;
@@ -3887,24 +3878,28 @@ function SidebarComponent(props: any) {
             emitProgress(false, streamError);
           } else if (response.type === BackendMessageType.RunUICommand) {
             const runUiMessageId = response.id;
-            const patchedArgs = injectTaskTargetNotebook(
+            const prepared = taskTarget.prepare(
               response.data.commandId,
-              response.data.args,
-              taskTargetNotebookPathRef.current
+              response.data.args
             );
             let result: unknown = 'void';
-            // Same gate as the other RunUICommand branch above; this one
-            // reaches the app through props (#441).
-            try {
-              result = await executeResponseStreamCommand(
-                (id, commandArgs) =>
-                  props.getApp().commands.execute(id, commandArgs),
-                response.data.commandId,
-                patchedArgs,
-                RUN_UI_COMMAND_ALLOWLIST
-              );
-            } catch (error) {
-              result = `Error executing command: ${error}`;
+            if ('error' in prepared) {
+              result = prepared.error;
+            } else {
+              // Same gate as the other RunUICommand branch above; this one
+              // reaches the app through props (#441).
+              try {
+                result = await executeResponseStreamCommand(
+                  (id, commandArgs) =>
+                    props.getApp().commands.execute(id, commandArgs),
+                  response.data.commandId,
+                  prepared.args,
+                  RUN_UI_COMMAND_ALLOWLIST
+                );
+              } catch (error) {
+                result = `Error executing command: ${error}`;
+              }
+              taskTarget.record(response.data.commandId, prepared.args, result);
             }
 
             const data = {

@@ -15,6 +15,7 @@ import fnmatch
 
 from notebook_intelligence.util import (
     get_jupyter_root_dir,
+    notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
 )
@@ -295,7 +296,9 @@ async def create_new_notebook(
             'kernelName': effective_kernel_name,
         }
     )
-    file_path = ui_cmd_response['path']
+    file_path = ui_cmd_response.get('path') if isinstance(ui_cmd_response, dict) else None
+    if not isinstance(file_path, str) or not file_path:
+        return f"Error: could not create the notebook: {ui_cmd_response}"
 
     return f"Created new notebook at {file_path}"
 
@@ -322,7 +325,7 @@ async def add_markdown_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added markdown cell at index {cell_index}"
-    return "Added markdown cell to notebook"
+    return notebook_unavailable_error("add the markdown cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -336,7 +339,7 @@ async def add_code_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added code cell at index {cell_index}"
-    return "Added code cell to notebook"
+    return notebook_unavailable_error("add the code cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -453,9 +456,9 @@ async def save_notebook(**args) -> str:
     """Save the changes in active notebook to disk.
     """
     response: ChatResponse = args["response"]
-    ui_cmd_response = await response.run_ui_command('docmanager:save')
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
 
-    return f"Saved the notebook"
+    return str(ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool

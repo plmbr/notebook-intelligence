@@ -13,6 +13,7 @@ export namespace CommandIDs {
   export const listAvailableNotebookKernels =
     'notebook-intelligence:list-available-notebook-kernels';
   export const renameNotebook = 'notebook-intelligence:rename-notebook';
+  export const saveNotebook = 'notebook-intelligence:save-notebook';
   export const addCodeCellToNotebook =
     'notebook-intelligence:add-code-cell-to-notebook';
   export const addMarkdownCellToNotebook =
@@ -111,6 +112,7 @@ export const RUN_UI_COMMAND_ALLOWLIST: ReadonlySet<string> = new Set([
   CommandIDs.createNewNotebook,
   CommandIDs.listAvailableNotebookKernels,
   CommandIDs.renameNotebook,
+  CommandIDs.saveNotebook,
   CommandIDs.addCodeCellToNotebook,
   CommandIDs.addMarkdownCellToNotebook,
   CommandIDs.addCodeCellToActiveNotebook,
@@ -127,8 +129,7 @@ export const RUN_UI_COMMAND_ALLOWLIST: ReadonlySet<string> = new Set([
   CommandIDs.openConfigurationDialog,
   CommandIDs.runCommandInTerminal,
   // JupyterLab's own commands, driven by the notebook tools.
-  'docmanager:open',
-  'docmanager:save'
+  'docmanager:open'
 ]);
 
 /**
