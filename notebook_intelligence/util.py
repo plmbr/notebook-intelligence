@@ -720,3 +720,38 @@ class ThreadSafeWebSocketConnector():
   def schedule(self, callback, *args):
     """Schedule a callback on the Tornado asyncio loop from any thread."""
     self.io_loop.asyncio_loop.call_soon_threadsafe(callback, *args)
+
+
+def created_path(ui_cmd_response) -> Optional[str]:
+    """The path a create command reports, or None when creation failed."""
+    path = ui_cmd_response.get('path') if isinstance(ui_cmd_response, dict) else None
+    return path if isinstance(path, str) and path else None
+
+
+def creation_failure_detail(ui_cmd_response) -> str:
+    """The frontend's error text for a failed create, or '' when it gave
+    none (it answers 'void' when the command returned nothing)."""
+    if isinstance(ui_cmd_response, str) and ui_cmd_response not in ('', 'void'):
+        return ui_cmd_response
+    return ''
+
+
+def creation_failure_message(what: str, ui_cmd_response) -> str:
+    """The tool result for a failed create, e.g. what='the notebook'."""
+    detail = creation_failure_detail(ui_cmd_response)
+    return f"Error: could not create {what}: {detail}" if detail else f"Error: could not create {what}."
+
+
+def markdown_code_span(text: str) -> str:
+    """Wrap text in an inline code span that its own backticks can't close.
+
+    Whitespace runs, newlines included, become single spaces: Markdown
+    splits blocks before it sees the span, so a blank line in the text
+    would end the span and render what follows as Markdown.
+    """
+    text = ' '.join(text.split())
+    longest = max((len(run) for run in re.findall(r'`+', text)), default=0)
+    fence = '`' * (longest + 1)
+    if text.startswith('`') or text.endswith('`'):
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
