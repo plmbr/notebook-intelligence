@@ -27,7 +27,7 @@ def _claude_run_cell(monkeypatch, args, ui_result):
     return result["content"][0]["text"], result.get("is_error", False), response
 
 
-@pytest.mark.parametrize("cell_index", [None, -1, 1.5, True, "one", "-1"])
+@pytest.mark.parametrize("cell_index", [None, -1, 1.5, True, "one", "-1", "\u00b2", "9" * 5000])
 def test_agent_rejects_bad_index_without_running(cell_index):
     text, response = _agent_run_cell(cell_index, {"cellIndex": 0, "status": "ok"})
 
@@ -55,28 +55,21 @@ def test_index_zero_is_accepted(monkeypatch):
     assert (text, is_error) == ("Ran the cell at index: 0", False)
 
 
-def test_agent_rejects_missing_index_without_running():
-    response = SimpleNamespace(run_ui_command=AsyncMock())
-    text = asyncio.run(toolsets.run_cell._tool_function(response=response))
-    assert text.startswith("Error: cell_index must be a non-negative integer")
-    response.run_ui_command.assert_not_awaited()
-
-
 @pytest.mark.parametrize("cell_index", [2.0, "2", " 2 "])
-def test_integral_index_forms_are_accepted(monkeypatch, cell_index):
+def test_integral_index_forms_are_accepted(cell_index):
     text, response = _agent_run_cell(cell_index, {"cellIndex": 2, "status": "ok"})
     assert text == "Ran the cell at index: 2"
     response.run_ui_command.assert_awaited_once_with(RUN_CELL, {"cellIndex": 2})
 
 
-def test_cell_that_raised_is_not_reported_as_clean_run(monkeypatch):
+def test_cell_that_did_not_finish_is_not_reported_as_clean_run(monkeypatch):
     text, response = _agent_run_cell(1, {"cellIndex": 1, "status": "error"})
-    assert "raised an error" in text
+    assert "did not finish cleanly" in text
 
     text, is_error, _ = _claude_run_cell(
         monkeypatch, {"cell_index": 1}, {"cellIndex": 1, "status": "error"}
     )
-    assert "raised an error" in text
+    assert "did not finish cleanly" in text
     assert not is_error
 
 

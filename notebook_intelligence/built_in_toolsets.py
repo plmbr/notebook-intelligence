@@ -436,7 +436,7 @@ async def insert_cell(cell_index: int, cell_type: str, source: str, **args) -> s
 
 @nbapi.auto_approve
 @nbapi.tool
-async def run_cell(cell_index: int = None, **args) -> str:
+async def run_cell(cell_index: int, **args) -> str:
     """Run the cell at zero-based index for the active notebook.
 
     Args:

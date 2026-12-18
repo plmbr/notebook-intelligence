@@ -2324,6 +2324,10 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
               : undefined,
             run: notebook => NotebookActions.run(notebook, np.sessionContext),
             isCodeCell: cell => cell.model.type === 'code',
+            executionCount: cell =>
+              cell.isDisposed || !(cell instanceof CodeCell)
+                ? null
+                : cell.model.executionCount,
             onExecutionScheduled: listener => {
               const slot = (
                 _: unknown,

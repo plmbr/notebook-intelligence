@@ -23,8 +23,11 @@ def normalize_cell_index(cell_index: Any) -> Union[int, str]:
         value = cell_index
     elif isinstance(cell_index, float) and cell_index.is_integer():
         value = int(cell_index)
-    elif isinstance(cell_index, str) and cell_index.strip().isdigit():
-        value = int(cell_index.strip())
+    elif isinstance(cell_index, str) and cell_index.strip().isdecimal():
+        try:
+            value = int(cell_index.strip())
+        except ValueError:
+            value = None
     else:
         value = None
     if value is None or value < 0:
@@ -43,8 +46,9 @@ def describe_run_cell_result(cell_index: int, ui_cmd_response: Any) -> tuple[str
             return f"Ran the cell at index: {cell_index}", False
         if status == "error":
             return (
-                f"Ran the cell at index: {cell_index}, but it raised an error. "
-                "Check its output with get-cell-output.",
+                f"Ran the cell at index: {cell_index}, but it did not finish "
+                "cleanly: it raised an error or was interrupted. Check the "
+                "cell's output.",
                 False,
             )
         if status == "not-run":
