@@ -19,6 +19,9 @@ export interface IEditableCell {
 
 export interface IEditableNotebookModel {
   readonly cells: readonly IEditableCell[];
+  // True when the cell's input box is open; replacing it then would leave
+  // the kernel waiting on stdin.
+  isPendingInput?: (index: number) => boolean;
   transact(fn: () => void): void;
   deleteCell(index: number): void;
   insertCell(index: number, cell: Record<string, unknown>): unknown;
@@ -58,9 +61,9 @@ export function buildReplacementCell(
  *
  * A same-type edit updates the existing cell, so its id, attachments,
  * outputs and execution count stay, as with a manual edit (#557). A type
- * change replaces the cell but keeps its id and metadata. One that would
- * drop attachments or outputs is refused, so the agent has to confirm with
- * the user and then replace the cell explicitly.
+ * change replaces the cell but keeps its id and metadata, and drops
+ * outputs as JupyterLab's own change does. A change to code, which would
+ * drop attachments that cannot be regenerated, is refused.
  */
 export function applyCellTypeAndSourceEdit(
   model: IEditableNotebookModel,
@@ -78,7 +81,7 @@ export function applyCellTypeAndSourceEdit(
     return `Error: cell_index must be an integer from 0 to ${cellCount - 1}, not ${String(cellIndex)}. The cell was left unchanged.`;
   }
   if (typeof cellType !== 'string' || !EDITABLE_TYPES.includes(cellType)) {
-    return `Error: cell_type must be "code" or "markdown", not ${JSON.stringify(cellType)}. The cell was left unchanged.`;
+    return `Error: cell_type must be "code", "markdown" or "raw", not ${JSON.stringify(cellType)}. The cell was left unchanged.`;
   }
   if (typeof source !== 'string') {
     return 'Error: source must be a string. The cell was left unchanged.';
@@ -94,24 +97,24 @@ export function applyCellTypeAndSourceEdit(
     return `Updated the source of cell ${cellIndex}.`;
   }
 
-  const discards: string[] = [];
   if (
     cellType === 'code' &&
     raw.attachments &&
     Object.keys(raw.attachments).length > 0
   ) {
-    discards.push('attachments');
+    return `Error: changing cell ${cellIndex} to code would remove its attachments (embedded images), which cannot be recovered, so the cell was left unchanged. Ask the user how they want to handle them.`;
   }
-  if (raw.cell_type === 'code' && raw.outputs && raw.outputs.length > 0) {
-    discards.push('outputs');
-  }
-  if (discards.length > 0) {
-    return `Error: changing cell ${cellIndex} to ${cellType} would remove its ${discards.join(' and ')}, so the cell was left unchanged. Confirm with the user first; to replace the cell anyway, delete it and insert a new one.`;
+  if (model.isPendingInput?.(cellIndex)) {
+    return `Error: cell ${cellIndex} is waiting for input, so its type was left unchanged.`;
   }
 
   model.transact(() => {
     model.deleteCell(cellIndex);
     model.insertCell(cellIndex, buildReplacementCell(raw, cellType, source));
   });
-  return `Changed cell ${cellIndex} to ${cellType} and updated its source.`;
+  const droppedOutputs =
+    raw.cell_type === 'code' && raw.outputs && raw.outputs.length > 0;
+  return droppedOutputs
+    ? `Changed cell ${cellIndex} to ${cellType} and updated its source. Its outputs were removed.`
+    : `Changed cell ${cellIndex} to ${cellType} and updated its source.`;
 }

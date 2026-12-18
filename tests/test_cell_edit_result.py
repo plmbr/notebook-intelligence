@@ -44,9 +44,13 @@ def test_refusal_is_an_error(monkeypatch):
     assert _agent(refusal) == refusal
 
 
-@pytest.mark.parametrize("ui_result", ["void", None, True])
+@pytest.mark.parametrize("ui_result", ["void", None, False, ""])
 def test_missing_notebook_is_an_error(monkeypatch, ui_result):
     text, is_error = _claude(monkeypatch, ui_result)
     assert is_error
     assert text.startswith("Error: could not find the notebook")
     assert _agent(ui_result).startswith("Error: could not find the notebook")
+
+
+def test_old_frontend_success_is_not_reported_as_failure(monkeypatch):
+    assert _claude(monkeypatch, True) == ("Updated the cell.", False)

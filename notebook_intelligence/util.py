@@ -730,4 +730,7 @@ def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
     """
     if isinstance(ui_cmd_response, str) and ui_cmd_response not in ("", "void"):
         return ui_cmd_response, ui_cmd_response.startswith("Error")
+    if ui_cmd_response is True:
+        # What a frontend from before #557 answers after a successful edit.
+        return "Updated the cell.", False
     return "Error: could not find the notebook to edit. The cell was left unchanged.", True

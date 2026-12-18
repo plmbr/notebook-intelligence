@@ -24,17 +24,26 @@ class FakeCell implements IEditableCell {
 class FakeNotebook implements IEditableNotebookModel {
   cells: FakeCell[];
   transactions = 0;
+  inTransaction = false;
+  isPendingInput?: (index: number) => boolean;
   constructor(cells: Array<ICellJSON & { source?: string }>) {
     this.cells = cells.map(c => new FakeCell(c));
   }
   transact(fn: () => void): void {
     this.transactions += 1;
-    fn();
+    this.inTransaction = true;
+    try {
+      fn();
+    } finally {
+      this.inTransaction = false;
+    }
   }
   deleteCell(index: number): void {
+    expect(this.inTransaction).toBe(true);
     this.cells.splice(index, 1);
   }
   insertCell(index: number, cell: Record<string, unknown>): void {
+    expect(this.inTransaction).toBe(true);
     this.cells.splice(index, 0, new FakeCell(cell as unknown as ICellJSON));
   }
 }
@@ -92,17 +101,54 @@ describe('applyCellTypeAndSourceEdit', () => {
     );
   });
 
-  it.each([
-    ['a markdown cell with attachments to code', imageCell(), 'code'],
-    ['a code cell with outputs to markdown', codeWithOutput(), 'markdown']
-  ])('refuses to change %s', (_label, cell, cellType) => {
-    const nb = new FakeNotebook([cell]);
+  it('refuses to turn a cell with attachments into code', () => {
+    const nb = new FakeNotebook([imageCell()]);
     const before = JSON.parse(JSON.stringify(nb.cells[0].json));
 
-    const result = applyCellTypeAndSourceEdit(nb, 0, cellType, 'new');
+    const result = applyCellTypeAndSourceEdit(nb, 0, 'code', 'x = 1');
 
-    expect(result).toMatch(/^Error: changing cell 0 .* would remove its/);
+    expect(result).toMatch(
+      /^Error: changing cell 0 to code would remove its attachments/
+    );
     expect(nb.cells[0].json).toEqual(before);
+  });
+
+  it('drops outputs on a change to markdown and says so', () => {
+    const nb = new FakeNotebook([codeWithOutput()]);
+
+    const result = applyCellTypeAndSourceEdit(nb, 0, 'markdown', '# Notes');
+
+    expect(result).toBe(
+      'Changed cell 0 to markdown and updated its source. Its outputs were removed.'
+    );
+    expect(nb.cells[0].json).toEqual({
+      id: 'cell-b',
+      cell_type: 'markdown',
+      metadata: {},
+      source: '# Notes'
+    });
+  });
+
+  it('refuses a type change while the cell waits for input', () => {
+    const nb = new FakeNotebook([codeWithOutput()]);
+    nb.isPendingInput = () => true;
+
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'markdown', '# x')).toMatch(
+      /^Error: cell 0 is waiting for input/
+    );
+    expect(nb.cells[0].json.cell_type).toBe('code');
+    // A same-type edit does not replace the cell, so it is still allowed.
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'code', 'y')).toMatch(
+      /^Updated the source/
+    );
+  });
+
+  it('validates arguments before the pending-input check', () => {
+    const nb = new FakeNotebook([codeWithOutput()]);
+    nb.isPendingInput = () => true;
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'Markdown', 'x')).toMatch(
+      /^Error: cell_type/
+    );
   });
 
   it('changes type in one transaction, keeping id and metadata', () => {

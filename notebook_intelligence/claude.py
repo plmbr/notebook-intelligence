@@ -2307,7 +2307,7 @@ async def set_cell_type_and_source(args) -> str:
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or Python code source
     """
     response = get_current_response()

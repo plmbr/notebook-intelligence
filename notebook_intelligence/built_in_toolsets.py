@@ -397,7 +397,7 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or code source
     """
     response = args["response"]

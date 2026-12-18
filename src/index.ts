@@ -33,7 +33,7 @@ import {
 
 import { CodeCell } from '@jupyterlab/cells';
 import { applyCellTypeAndSourceEdit } from './cell-edit';
-import { ISharedNotebook } from '@jupyter/ydoc';
+import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
 
@@ -2208,18 +2208,23 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        // JupyterLab refuses this too: replacing a cell whose input box is
-        // open leaves the kernel waiting on stdin.
-        const cellWidget = np.content.widgets[args.cellIndex as number];
-        if (
-          cellWidget instanceof CodeCell &&
-          cellWidget.outputArea.pendingInput &&
-          args.cellType !== 'code'
-        ) {
-          return 'Error: the cell is waiting for input, so its type was left unchanged.';
-        }
+        const model = np.model.sharedModel;
         return applyCellTypeAndSourceEdit(
-          np.model.sharedModel,
+          {
+            cells: model.cells,
+            transact: fn => model.transact(fn),
+            deleteCell: index => model.deleteCell(index),
+            insertCell: (index, cell) =>
+              model.insertCell(index, cell as SharedCell.Cell),
+            // JupyterLab refuses a type change here too.
+            isPendingInput: index => {
+              const cellWidget = np.content.widgets[index];
+              return (
+                cellWidget instanceof CodeCell &&
+                cellWidget.outputArea.pendingInput
+              );
+            }
+          },
           args.cellIndex,
           args.cellType,
           args.source
