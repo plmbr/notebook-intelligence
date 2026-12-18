@@ -2322,7 +2322,16 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
               ? (notebook, cells) =>
                   actions.runCells!(notebook, cells, np.sessionContext)
               : undefined,
-            run: notebook => NotebookActions.run(notebook, np.sessionContext)
+            run: notebook => NotebookActions.run(notebook, np.sessionContext),
+            isCodeCell: cell => cell.model.type === 'code',
+            onExecutionScheduled: listener => {
+              const slot = (
+                _: unknown,
+                args: { notebook: Notebook; cell: Cell }
+              ) => listener(args.cell);
+              NotebookActions.executionScheduled.connect(slot);
+              return () => NotebookActions.executionScheduled.disconnect(slot);
+            }
           }
         );
       }

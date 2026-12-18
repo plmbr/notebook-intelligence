@@ -7,7 +7,7 @@ import logging
 import notebook_intelligence.api as nbapi
 from notebook_intelligence.api import BuiltinToolset
 from notebook_intelligence.i18n import TranslationBundle
-from notebook_intelligence.run_cell_result import describe_run_cell_result, run_cell_index_error
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from pathlib import Path
 import subprocess
 import shlex
@@ -436,15 +436,15 @@ async def insert_cell(cell_index: int, cell_type: str, source: str, **args) -> s
 
 @nbapi.auto_approve
 @nbapi.tool
-async def run_cell(cell_index: int, **args) -> str:
+async def run_cell(cell_index: int = None, **args) -> str:
     """Run the cell at zero-based index for the active notebook.
 
     Args:
         cell_index: Zero based cell index
     """
-    index_error = run_cell_index_error(cell_index)
-    if index_error:
-        return index_error
+    cell_index = normalize_cell_index(cell_index)
+    if isinstance(cell_index, str):
+        return cell_index
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})

@@ -27,7 +27,7 @@ def _claude_run_cell(monkeypatch, args, ui_result):
     return result["content"][0]["text"], result.get("is_error", False), response
 
 
-@pytest.mark.parametrize("cell_index", [None, -1, 1.5, True, "0"])
+@pytest.mark.parametrize("cell_index", [None, -1, 1.5, True, "one", "-1"])
 def test_agent_rejects_bad_index_without_running(cell_index):
     text, response = _agent_run_cell(cell_index, {"cellIndex": 0, "status": "ok"})
 
@@ -55,12 +55,40 @@ def test_index_zero_is_accepted(monkeypatch):
     assert (text, is_error) == ("Ran the cell at index: 0", False)
 
 
-def test_failed_execution_is_not_reported_as_clean_run(monkeypatch):
+def test_agent_rejects_missing_index_without_running():
+    response = SimpleNamespace(run_ui_command=AsyncMock())
+    text = asyncio.run(toolsets.run_cell._tool_function(response=response))
+    assert text.startswith("Error: cell_index must be a non-negative integer")
+    response.run_ui_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cell_index", [2.0, "2", " 2 "])
+def test_integral_index_forms_are_accepted(monkeypatch, cell_index):
+    text, response = _agent_run_cell(cell_index, {"cellIndex": 2, "status": "ok"})
+    assert text == "Ran the cell at index: 2"
+    response.run_ui_command.assert_awaited_once_with(RUN_CELL, {"cellIndex": 2})
+
+
+def test_cell_that_raised_is_not_reported_as_clean_run(monkeypatch):
+    text, response = _agent_run_cell(1, {"cellIndex": 1, "status": "error"})
+    assert "raised an error" in text
+
     text, is_error, _ = _claude_run_cell(
         monkeypatch, {"cell_index": 1}, {"cellIndex": 1, "status": "error"}
     )
-    assert "did not finish successfully" in text
+    assert "raised an error" in text
     assert not is_error
+
+
+def test_cell_that_never_ran_is_an_error(monkeypatch):
+    text, _ = _agent_run_cell(1, {"cellIndex": 1, "status": "not-run"})
+    assert text.startswith("Error: the cell at index 1 did not run")
+
+    text, is_error, _ = _claude_run_cell(
+        monkeypatch, {"cell_index": 1}, {"cellIndex": 1, "status": "not-run"}
+    )
+    assert is_error
+    assert text.startswith("Error: the cell at index 1 did not run")
 
 
 @pytest.mark.parametrize(
@@ -82,7 +110,7 @@ def test_unconfirmed_run_is_an_error(monkeypatch, ui_result):
 
 
 def test_frontend_refusal_is_passed_through(monkeypatch):
-    refusal = "Error: cell index 9 is out of range; the notebook has 2 cell(s). No cell was run."
+    refusal = "Error: cell_index must be an integer from 0 to 1, not 9. No cell was run."
     text, _ = _agent_run_cell(9, refusal)
     assert text == refusal
 

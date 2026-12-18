@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.run_cell_result import describe_run_cell_result, run_cell_index_error
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
@@ -2350,10 +2350,9 @@ async def run_cell(args) -> str:
     Args:
         cell_index: Zero based cell index
     """
-    cell_index = args.get('cell_index')
-    index_error = run_cell_index_error(cell_index)
-    if index_error:
-        return tool_text_response(index_error, is_error=True)
+    cell_index = normalize_cell_index(args.get('cell_index'))
+    if isinstance(cell_index, str):
+        return tool_text_response(cell_index, is_error=True)
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})
