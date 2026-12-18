@@ -15,6 +15,7 @@ import fnmatch
 
 from notebook_intelligence.util import (
     get_jupyter_root_dir,
+    is_cell_index_error,
     redact_env_secrets,
     safe_jupyter_path,
 )
@@ -386,6 +387,8 @@ async def get_cell_output(
         return "Error: limit must be a positive integer"
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": cell_index})
+    if is_cell_index_error(ui_cmd_response):
+        return ui_cmd_response
 
     return _bounded_cell_output(ui_cmd_response, offset=offset, limit=limit)
 
@@ -415,6 +418,8 @@ async def delete_cell(cell_index: int, **args) -> str:
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": cell_index})
+    if is_cell_index_error(ui_cmd_response):
+        return ui_cmd_response
 
     return f"Deleted the cell at index: {cell_index}"
 

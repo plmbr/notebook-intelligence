@@ -9,7 +9,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Set
+from typing import Any, Optional, Set
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.fernet import Fernet
@@ -720,3 +720,21 @@ class ThreadSafeWebSocketConnector():
   def schedule(self, callback, *args):
     """Schedule a callback on the Tornado asyncio loop from any thread."""
     self.io_loop.asyncio_loop.call_soon_threadsafe(callback, *args)
+
+
+# How the frontend cell commands answer a cell_index that names no cell (#561).
+_CELL_INDEX_ERROR_PREFIXES = (
+    "Error: cell_index must be an integer",
+    "Error: the notebook has no cells.",
+)
+
+
+def is_cell_index_error(ui_cmd_response: Any) -> bool:
+    """True when a frontend cell command refused the agent's cell_index.
+
+    Matches only those messages, so cell output that happens to start with
+    "Error" is not mistaken for a refusal.
+    """
+    return isinstance(ui_cmd_response, str) and ui_cmd_response.startswith(
+        _CELL_INDEX_ERROR_PREFIXES
+    )
