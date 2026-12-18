@@ -1,80 +1,174 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
-import { ICellSnapshot, planCellTypeAndSourceEdit } from '../../src/cell-edit';
+import {
+  ICellJSON,
+  IEditableCell,
+  IEditableNotebookModel,
+  applyCellTypeAndSourceEdit,
+  buildReplacementCell
+} from '../../src/cell-edit';
 
-const markdownWithImage: ICellSnapshot = {
+class FakeCell implements IEditableCell {
+  constructor(public json: ICellJSON & { source?: string }) {}
+  get cell_type(): string {
+    return this.json.cell_type;
+  }
+  setSource(source: string): void {
+    this.json = { ...this.json, source };
+  }
+  toJSON(): ICellJSON {
+    return JSON.parse(JSON.stringify(this.json));
+  }
+}
+
+class FakeNotebook implements IEditableNotebookModel {
+  cells: FakeCell[];
+  transactions = 0;
+  constructor(cells: Array<ICellJSON & { source?: string }>) {
+    this.cells = cells.map(c => new FakeCell(c));
+  }
+  transact(fn: () => void): void {
+    this.transactions += 1;
+    fn();
+  }
+  deleteCell(index: number): void {
+    this.cells.splice(index, 1);
+  }
+  insertCell(index: number, cell: Record<string, unknown>): void {
+    this.cells.splice(index, 0, new FakeCell(cell as unknown as ICellJSON));
+  }
+}
+
+const imageCell = () => ({
+  id: 'cell-a',
   cell_type: 'markdown',
+  source: '![Original caption](attachment:plot.png)',
+  metadata: { tags: ['figure'] },
   attachments: { 'plot.png': { 'image/png': 'iVBORw0KGgo=' } }
-};
-const codeWithOutput: ICellSnapshot = {
+});
+const codeWithOutput = () => ({
+  id: 'cell-b',
   cell_type: 'code',
-  outputs: [{ output_type: 'stream', name: 'stdout', text: 'hi\n' }]
-};
+  source: 'print(1)',
+  metadata: { trusted: true },
+  outputs: [{ output_type: 'stream', name: 'stdout', text: '1\n' }]
+});
 
-const plan = (
-  cells: ICellSnapshot[],
-  cellIndex: unknown,
-  cellType: unknown,
-  source: unknown = 'new'
-) =>
-  planCellTypeAndSourceEdit(
-    cells.length,
-    cellIndex,
-    cellType,
-    source,
-    index => cells[index]
-  );
+describe('applyCellTypeAndSourceEdit', () => {
+  it('keeps the cell, its id and its attachments on a caption edit (#557)', () => {
+    const nb = new FakeNotebook([imageCell()]);
+    const original = nb.cells[0];
 
-describe('planCellTypeAndSourceEdit', () => {
-  it('edits the source in place when the type is unchanged (#557)', () => {
-    expect(plan([markdownWithImage], 0, 'markdown')).toEqual({
-      kind: 'set-source'
+    const result = applyCellTypeAndSourceEdit(
+      nb,
+      0,
+      'markdown',
+      '![New caption](attachment:plot.png)'
+    );
+
+    expect(result).toBe('Updated the source of cell 0.');
+    expect(nb.cells[0]).toBe(original);
+    expect(nb.cells[0].json).toEqual({
+      ...imageCell(),
+      source: '![New caption](attachment:plot.png)'
     });
-    expect(plan([codeWithOutput], 0, 'code')).toEqual({ kind: 'set-source' });
+    expect(nb.transactions).toBe(0);
   });
 
-  it('flags attachments dropped by a change to code', () => {
-    expect(plan([markdownWithImage], 0, 'code')).toEqual({
-      kind: 'change-type',
-      discards: ['attachments']
-    });
+  it('keeps outputs on a code edit and says they are stale', () => {
+    const nb = new FakeNotebook([codeWithOutput()]);
+
+    const result = applyCellTypeAndSourceEdit(nb, 0, 'code', 'print(2)');
+
+    expect(result).toMatch(/outputs are from before the edit/);
+    expect(nb.cells[0].json.outputs).toEqual(codeWithOutput().outputs);
+    expect(nb.cells[0].json.id).toBe('cell-b');
   });
 
-  it('flags outputs dropped by a change to markdown', () => {
-    expect(plan([codeWithOutput], 0, 'markdown')).toEqual({
-      kind: 'change-type',
-      discards: ['outputs']
-    });
+  it('edits a raw cell in place', () => {
+    const nb = new FakeNotebook([{ id: 'r', cell_type: 'raw', source: 'x' }]);
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'raw', 'y')).toBe(
+      'Updated the source of cell 0.'
+    );
   });
 
-  it('changes type without a prompt when nothing would be lost', () => {
-    expect(plan([{ cell_type: 'code', outputs: [] }], 0, 'markdown')).toEqual({
-      kind: 'change-type',
-      discards: []
+  it.each([
+    ['a markdown cell with attachments to code', imageCell(), 'code'],
+    ['a code cell with outputs to markdown', codeWithOutput(), 'markdown']
+  ])('refuses to change %s', (_label, cell, cellType) => {
+    const nb = new FakeNotebook([cell]);
+    const before = JSON.parse(JSON.stringify(nb.cells[0].json));
+
+    const result = applyCellTypeAndSourceEdit(nb, 0, cellType, 'new');
+
+    expect(result).toMatch(/^Error: changing cell 0 .* would remove its/);
+    expect(nb.cells[0].json).toEqual(before);
+  });
+
+  it('changes type in one transaction, keeping id and metadata', () => {
+    const nb = new FakeNotebook([
+      {
+        id: 'cell-c',
+        cell_type: 'code',
+        source: 'x = 1',
+        metadata: { trusted: true, tags: ['setup'] },
+        outputs: []
+      }
+    ]);
+
+    const result = applyCellTypeAndSourceEdit(nb, 0, 'markdown', '# Setup');
+
+    expect(result).toBe('Changed cell 0 to markdown and updated its source.');
+    expect(nb.transactions).toBe(1);
+    expect(nb.cells[0].json).toEqual({
+      id: 'cell-c',
+      cell_type: 'markdown',
+      source: '# Setup',
+      metadata: { tags: ['setup'] }
     });
-    expect(
-      plan([{ cell_type: 'markdown', attachments: {} }], 0, 'code')
-    ).toEqual({ kind: 'change-type', discards: [] });
   });
 
   it.each([[-1], [1], [0.5], [null], [undefined], ['0']])(
-    'rejects cell index %p without reading the cell',
+    'leaves the notebook alone for cell index %p',
     cellIndex => {
-      const getCell = jest.fn();
-      const result = planCellTypeAndSourceEdit(
-        1,
-        cellIndex,
-        'code',
-        'x',
-        getCell
+      const nb = new FakeNotebook([codeWithOutput()]);
+      const result = applyCellTypeAndSourceEdit(nb, cellIndex, 'code', 'y');
+      expect(result).toMatch(
+        /^Error: cell_index must be an integer from 0 to 0/
       );
-      expect(result.kind).toBe('invalid');
-      expect(getCell).not.toHaveBeenCalled();
+      expect(nb.cells[0].json.source).toBe('print(1)');
     }
   );
 
   it('rejects an unknown cell type or a non-string source', () => {
-    expect(plan([codeWithOutput], 0, 'raw').kind).toBe('invalid');
-    expect(plan([codeWithOutput], 0, 'code', 42).kind).toBe('invalid');
+    const nb = new FakeNotebook([codeWithOutput()]);
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'heading', 'y')).toMatch(
+      /^Error: cell_type/
+    );
+    expect(applyCellTypeAndSourceEdit(nb, 0, 'code', 42)).toMatch(
+      /^Error: source/
+    );
+    expect(nb.cells[0].json.source).toBe('print(1)');
+  });
+});
+
+describe('buildReplacementCell', () => {
+  it('carries attachments to a raw or markdown cell and marks code trusted', () => {
+    const raw = imageCell();
+    expect(buildReplacementCell(raw, 'raw', 's')).toEqual({
+      id: 'cell-a',
+      cell_type: 'raw',
+      metadata: { tags: ['figure'] },
+      source: 's',
+      attachments: raw.attachments
+    });
+    expect(
+      buildReplacementCell({ id: 'r', cell_type: 'raw' }, 'code', 's')
+    ).toEqual({
+      id: 'r',
+      cell_type: 'code',
+      metadata: { trusted: true },
+      source: 's'
+    });
   });
 });

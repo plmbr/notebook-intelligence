@@ -9,7 +9,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Set
+from typing import Any, Optional, Set
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.fernet import Fernet
@@ -720,3 +720,14 @@ class ThreadSafeWebSocketConnector():
   def schedule(self, callback, *args):
     """Schedule a callback on the Tornado asyncio loop from any thread."""
     self.io_loop.asyncio_loop.call_soon_threadsafe(callback, *args)
+
+
+def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
+    """Map the set-cell-type-and-source answer to `(tool text, is_error)`.
+
+    The frontend answers with a sentence, starting `Error:` when it left the
+    cell unchanged, or with `"void"` when it found no notebook (#557).
+    """
+    if isinstance(ui_cmd_response, str) and ui_cmd_response not in ("", "void"):
+        return ui_cmd_response, ui_cmd_response.startswith("Error")
+    return "Error: could not find the notebook to edit. The cell was left unchanged.", True

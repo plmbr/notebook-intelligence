@@ -14,6 +14,7 @@ import os
 import fnmatch
 
 from notebook_intelligence.util import (
+    describe_cell_edit_result,
     get_jupyter_root_dir,
     redact_env_secrets,
     safe_jupyter_path,
@@ -402,7 +403,8 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": cell_index, "cellType": cell_type, "source": source})
 
-    return str(ui_cmd_response)
+    text, _ = describe_cell_edit_result(ui_cmd_response)
+    return text
 
 @nbapi.auto_approve
 @nbapi.tool
