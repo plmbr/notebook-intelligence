@@ -466,7 +466,9 @@ async def create_new_python_file(code: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:create-new-file', {'code': code})
-    file_path = ui_cmd_response['path']
+    file_path = ui_cmd_response.get('path') if isinstance(ui_cmd_response, dict) else None
+    if not isinstance(file_path, str) or not file_path:
+        return f"Error: could not create the file: {ui_cmd_response}"
 
     return f"Created new Python file at {file_path}"
 
