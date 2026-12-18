@@ -1484,8 +1484,15 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           });
           const newNBWidget = docManager.openOrReveal(newNBFile.path);
           // Cells added before the file finishes loading are replaced by
-          // the load, so the agent's next edit must wait for it.
-          await newNBWidget?.context.ready;
+          // the load, so the agent's next edit must wait for it. Bounded
+          // like the wait below, since `ready` never settles if loading
+          // fails.
+          if (newNBWidget) {
+            await Promise.race([
+              newNBWidget.context.ready,
+              waitForDuration(10000)
+            ]);
+          }
 
           await waitForFileToBeActive(newNBFile.path);
 
@@ -1721,12 +1728,19 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         }
         try {
           await np.context.save();
-          // docmanager:save, which this replaces, also checkpoints.
-          await np.context.createCheckpoint();
-          return 'Saved the notebook';
         } catch (error) {
           return `Error: failed to save the notebook: ${error}`;
         }
+        try {
+          // docmanager:save, which this replaces, also checkpoints.
+          await np.context.createCheckpoint();
+        } catch (error) {
+          console.warn(
+            'NBI: saved the notebook but could not checkpoint',
+            error
+          );
+        }
+        return 'Saved the notebook';
       }
     });
 

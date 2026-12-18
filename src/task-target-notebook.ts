@@ -52,27 +52,38 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
   return newPath;
 }
 
+// Commands that only act on a notebook the request created; otherwise they
+// keep acting on the notebook in front, as before #555.
+const CREATED_NOTEBOOK_ONLY_COMMAND_IDS: ReadonlySet<string> = new Set([
+  CommandIDs.renameNotebook,
+  CommandIDs.saveNotebook
+]);
+
+// Commands whose result can move the target. Later commands in the same
+// request wait for these.
+const RETARGETING_COMMAND_IDS: ReadonlySet<string> = new Set([
+  CommandIDs.createNewNotebook,
+  CommandIDs.renameNotebook
+]);
+
 /**
  * The notebook one chat request edits.
  *
  * Starts at the notebook that was active when the request was sent, so a
  * tab switch mid-run does not redirect edits (#252). When the request
- * creates a notebook, later edits follow the new notebook instead of the
- * one the request started in, and follow it through a rename (#555). If
- * creating it failed, notebook edits are refused rather than falling back
- * to the original notebook.
- *
- * Notebooks the agent opens with `docmanager:open` become the target too.
+ * creates a notebook, later edits, renames and saves follow the new
+ * notebook instead of the one the request started in, and follow it
+ * through a rename (#555). If creating it failed, notebook edits are
+ * refused rather than falling back to the original notebook.
  *
  * One instance per request, so concurrent requests (the sidebar and the
- * notebook toolbar) cannot retarget each other. `run` executes the
- * request's commands one at a time, so a cell edit sent alongside a
- * create waits for the new notebook instead of landing in the old one.
+ * notebook toolbar) cannot retarget each other.
  */
 export class TaskNotebookTarget {
   private _path: string | null;
+  private _created = false;
   private _unavailable = false;
-  private _queue: Promise<unknown> = Promise.resolve();
+  private _retargeting: Promise<unknown> = Promise.resolve();
 
   constructor(activeFilePath: string | null | undefined) {
     this._path = activeFilePath?.endsWith('.ipynb') ? activeFilePath : null;
@@ -83,9 +94,13 @@ export class TaskNotebookTarget {
   }
 
   /**
-   * Run one UI command for this request: wait for the request's earlier
-   * commands, then prepare, execute and record it. Returns the command's
-   * result, or the refusal text when it was not run.
+   * Run one UI command for this request: prepare, execute and record it.
+   * Returns the command's result, or the refusal text when it was not run.
+   *
+   * Every command first waits for the request's earlier creates and
+   * renames, so a cell edit sent alongside a create (parallel tool calls)
+   * lands in the new notebook. Other commands do not wait for each other,
+   * so a long cell run does not hold up the rest of the request.
    */
   run(
     commandId: string,
@@ -95,7 +110,7 @@ export class TaskNotebookTarget {
       args: Record<string, unknown> | undefined
     ) => Promise<unknown>
   ): Promise<unknown> {
-    const result = this._queue.then(async () => {
+    const result = this._retargeting.then(async () => {
       const prepared = this.prepare(commandId, args);
       if ('error' in prepared) {
         return prepared.error;
@@ -109,7 +124,9 @@ export class TaskNotebookTarget {
       this.record(commandId, prepared.args, value);
       return value;
     });
-    this._queue = result.catch(() => undefined);
+    if (RETARGETING_COMMAND_IDS.has(commandId)) {
+      this._retargeting = result.catch(() => undefined);
+    }
     return result;
   }
 
@@ -121,15 +138,17 @@ export class TaskNotebookTarget {
     commandId: string,
     args: Record<string, unknown> | undefined
   ): { args: Record<string, unknown> | undefined } | { error: string } {
-    if (
-      this._unavailable &&
-      NOTEBOOK_TARGETED_COMMAND_IDS.has(commandId) &&
-      !args?.notebookPath
-    ) {
+    if (!NOTEBOOK_TARGETED_COMMAND_IDS.has(commandId) || args?.notebookPath) {
+      return { args };
+    }
+    if (this._unavailable) {
       return {
         error:
-          'Error: the notebook this request tried to create is not available, so no notebook was changed. Create it again, or open the notebook to edit.'
+          'Error: the notebook this request tried to create is not available, so no notebook was changed. Create the notebook again before editing it.'
       };
+    }
+    if (CREATED_NOTEBOOK_ONLY_COMMAND_IDS.has(commandId) && !this._created) {
+      return { args };
     }
     return { args: injectTaskTargetNotebook(commandId, args, this._path) };
   }
@@ -145,23 +164,13 @@ export class TaskNotebookTarget {
         ?.path;
       if (typeof createdPath === 'string' && createdPath.endsWith('.ipynb')) {
         this._path = createdPath;
+        this._created = true;
         this._unavailable = false;
       } else {
         this._path = null;
+        this._created = false;
         this._unavailable = true;
       }
-      return;
-    }
-    if (
-      commandId === 'docmanager:open' &&
-      typeof args?.path === 'string' &&
-      args.path.endsWith('.ipynb') &&
-      result !== undefined &&
-      result !== null &&
-      !(typeof result === 'string' && result.startsWith('Error'))
-    ) {
-      this._path = args.path;
-      this._unavailable = false;
       return;
     }
     if (

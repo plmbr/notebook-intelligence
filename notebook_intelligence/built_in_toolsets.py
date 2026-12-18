@@ -315,7 +315,7 @@ async def rename_notebook(new_name: str, **args) -> str:
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': new_name})
     if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
         return ui_cmd_response
-    return notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") else f"Error: {ui_cmd_response}"
+    return notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") or str(ui_cmd_response).startswith("Error") else f"Error: {ui_cmd_response}"
 
 @nbapi.auto_approve
 @nbapi.tool

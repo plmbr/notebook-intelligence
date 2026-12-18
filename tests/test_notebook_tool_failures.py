@@ -159,3 +159,12 @@ def test_success_strings_match_the_frontend():
         r"RENAME_NOTEBOOK_SUCCESS = '" + re.escape(RENAME_NOTEBOOK_SUCCESS) + "'", target_ts
     )
     assert f"return '{SAVE_NOTEBOOK_SUCCESS}';" in index_ts
+
+
+def test_rename_does_not_double_an_error_prefix(monkeypatch):
+    refusal = "Error: the notebook this request tried to create is not available"
+    text, is_error, _ = _claude(
+        monkeypatch, claude.rename_notebook, refusal, {"new_name": "x"}
+    )
+    assert (text, is_error) == (refusal, True)
+    assert _agent(toolsets.rename_notebook, refusal, new_name="x")[0] == refusal

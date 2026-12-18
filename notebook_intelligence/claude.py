@@ -2200,7 +2200,7 @@ async def rename_notebook(args) -> str:
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': args['new_name']})
     if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
         return tool_text_response(ui_cmd_response)
-    error = notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") else f"Error: {ui_cmd_response}"
+    error = notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") or str(ui_cmd_response).startswith("Error") else f"Error: {ui_cmd_response}"
     return tool_text_response(error, is_error=True)
 
 @tool("add-markdown-cell", "Adds a markdown cell to the notebook.", {"source": str})

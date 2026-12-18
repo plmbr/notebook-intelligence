@@ -201,13 +201,12 @@ describe('TaskNotebookTarget (#555)', () => {
     ).toEqual({ source: 'x', notebookPath: 'c.ipynb' });
   });
 
-  it('keeps separate requests independent', () => {
-    const first = new TaskNotebookTarget('a.ipynb');
-    const second = new TaskNotebookTarget('c.ipynb');
-    first.record(CREATE, {}, { path: 'b.ipynb' });
-
-    expect(first.path).toBe('b.ipynb');
-    expect(second.path).toBe('c.ipynb');
+  it('leaves rename and save on the front notebook unless the request created one', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    expect(argsFor(target, RENAME, { newName: 'x' })).toEqual({ newName: 'x' });
+    expect(argsFor(target, SAVE, {})).toEqual({});
+    // Cell edits keep the #252 snapshot.
+    expect(argsFor(target, ADD_CODE, {})).toEqual({ notebookPath: 'a.ipynb' });
   });
 });
 
@@ -279,31 +278,42 @@ describe('TaskNotebookTarget.run (#555)', () => {
     ).resolves.toEqual({ cellIndex: 1 });
   });
 
-  it('follows a notebook the agent opens, and lifts a failed-create block', async () => {
+  it('does not hold other commands behind a slow one', async () => {
     const target = new TaskNotebookTarget('a.ipynb');
-    target.record(CREATE, {}, 'void');
-    const execute = jest.fn().mockResolvedValue({ widget: true });
+    const execute = jest.fn((commandId: string) =>
+      commandId === CommandIDs.runCellAtIndex
+        ? new Promise(() => undefined)
+        : Promise.resolve({ cellIndex: 0 })
+    );
 
-    await target.run('docmanager:open', { path: 'b.ipynb' }, execute);
-
-    expect(target.path).toBe('b.ipynb');
-    expect(target.prepare(ADD_CODE, {})).toEqual({
-      args: { notebookPath: 'b.ipynb' }
-    });
+    void target.run(CommandIDs.runCellAtIndex, { cellIndex: 0 }, execute);
+    await expect(
+      target.run(ADD_CODE, { source: 'x' }, execute)
+    ).resolves.toEqual({ cellIndex: 0 });
   });
 
-  it('ignores opening a non-notebook file or a failed open', async () => {
+  it('waits for a pending rename before the next edit', async () => {
     const target = new TaskNotebookTarget('a.ipynb');
-    await target.run(
-      'docmanager:open',
-      { path: 'notes.md' },
-      jest.fn().mockResolvedValue({})
+    target.record(CREATE, {}, { path: 'b.ipynb' });
+    let finishRename: (value: unknown) => void = () => undefined;
+    const execute = jest.fn((commandId: string) =>
+      commandId === CommandIDs.renameNotebook
+        ? new Promise(resolve => {
+            finishRename = resolve;
+          })
+        : Promise.resolve({ cellIndex: 0 })
     );
-    await target.run(
-      'docmanager:open',
-      { path: 'b.ipynb' },
-      jest.fn().mockRejectedValue(new Error('missing'))
-    );
-    expect(target.path).toBe('a.ipynb');
+
+    void target.run(CommandIDs.renameNotebook, { newName: 'final' }, execute);
+    const add = target.run(ADD_CODE, { source: 'x' }, execute);
+    await Promise.resolve();
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    finishRename(RENAME_NOTEBOOK_SUCCESS);
+    await add;
+    expect(execute).toHaveBeenLastCalledWith(ADD_CODE, {
+      source: 'x',
+      notebookPath: 'final.ipynb'
+    });
   });
 });
