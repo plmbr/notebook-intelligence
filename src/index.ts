@@ -31,7 +31,8 @@ import {
   WidgetType
 } from '@codemirror/view';
 
-import { CodeCell } from '@jupyterlab/cells';
+import { Cell, CodeCell } from '@jupyterlab/cells';
+import { runCellIndexError, runSingleCell } from './run-cell';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -48,6 +49,7 @@ import {
 
 import {
   INotebookTracker,
+  Notebook,
   NotebookActions,
   NotebookPanel
 } from '@jupyterlab/notebook';
@@ -2297,14 +2299,32 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
+        const indexError = runCellIndexError(
+          args.cellIndex,
+          np.content.widgets.length
+        );
+        if (indexError) {
+          return indexError;
+        }
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
-        // currently-focused notebook; calling NotebookActions.run with our
+        // currently-focused notebook; calling NotebookActions with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(np.content, np.sessionContext);
+        const actions = NotebookActions as Partial<typeof NotebookActions> &
+          Pick<typeof NotebookActions, 'run'>;
+        return runSingleCell<Notebook, Cell>(
+          np.content,
+          args.cellIndex as number,
+          {
+            runCells: actions.runCells
+              ? (notebook, cells) =>
+                  actions.runCells!(notebook, cells, np.sessionContext)
+              : undefined,
+            run: notebook => NotebookActions.run(notebook, np.sessionContext)
+          }
+        );
       }
     });
 
