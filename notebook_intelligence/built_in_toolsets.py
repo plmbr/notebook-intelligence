@@ -302,7 +302,7 @@ async def create_new_notebook(
     if not isinstance(file_path, str) or not file_path:
         return f"Error: could not create the notebook: {ui_cmd_response}"
 
-    return f"Created new notebook at {file_path}"
+    return f"Created new notebook at {file_path}. Later notebook tools in this request (cell edits, run, save, rename) act on this notebook."
 
 @nbapi.auto_approve
 @nbapi.tool

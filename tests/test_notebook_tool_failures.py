@@ -44,7 +44,15 @@ def test_create_new_notebook_reports_failure(monkeypatch, ui_result):
 
 def test_create_new_notebook_reports_path(monkeypatch):
     text, _ = _agent(toolsets.create_new_notebook, {"path": "Untitled1.ipynb"})
-    assert text == "Created new notebook at Untitled1.ipynb"
+    assert text.startswith("Created new notebook at Untitled1.ipynb.")
+    # The model is told where its later notebook edits go (#555).
+    assert "act on this notebook" in text
+
+    text, is_error, _ = _claude(
+        monkeypatch, claude.create_new_notebook, {"path": "Untitled1.ipynb"}, {}
+    )
+    assert not is_error
+    assert "act on this notebook" in text
 
 
 @pytest.mark.parametrize(

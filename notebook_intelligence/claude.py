@@ -2188,7 +2188,7 @@ async def create_new_notebook(args) -> str:
     if not isinstance(file_path, str) or not file_path:
         return tool_text_response(f"Error: could not create the notebook: {ui_cmd_response}", is_error=True)
 
-    return tool_text_response(f"Created new notebook at {file_path}")
+    return tool_text_response(f"Created new notebook at {file_path}. Later notebook tools in this request (cell edits, run, save, rename) act on this notebook.")
 
 @tool("rename-notebook", "Renames the notebook.", {"new_name": str})
 async def rename_notebook(args) -> str:
