@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import notebook_intelligence.built_in_toolsets as toolsets
 import notebook_intelligence.claude as claude
 
-NO_KERNEL = "Error: the notebook has no kernel; ask the user to select one."
+NO_KERNEL = "Error: the notebook has no kernel, so the cell was not run. Ask the user to select a kernel."
 
 
 def _agent_run_cell(ui_result):

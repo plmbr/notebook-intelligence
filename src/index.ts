@@ -12,8 +12,6 @@ import { DocumentWidget, IDocumentWidget } from '@jupyterlab/docregistry';
 import {
   Dialog,
   ICommandPalette,
-  ISessionContext,
-  ISessionContextDialogs,
   MainAreaWidget,
   Notification
 } from '@jupyterlab/apputils';
@@ -34,7 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
-import { runCellKernelError } from './run-cell-kernel';
+import { runWithKernel } from './run-cell-kernel';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -970,8 +968,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     ILauncher,
     ITerminalTracker as unknown as Token<unknown>,
     IInlineCompleterFactory,
-    ITranslator,
-    ISessionContextDialogs
+    ITranslator
   ],
   provides: INotebookIntelligence,
   activate: async (
@@ -987,8 +984,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     launcher: ILauncher | null,
     terminalTracker: ITerminalTracker | null,
     defaultInlineCompleterFactory: IInlineCompleterFactory | null,
-    translator: ITranslator | null,
-    sessionDialogs: ISessionContext.IDialogs | null
+    translator: ITranslator | null
   ) => {
     initTranslations(translator);
     const trans = getTrans();
@@ -2302,26 +2298,25 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
-        const isCodeCell = np.content.activeCell?.model.type === 'code';
+        const cellIndex = args.cellIndex as number;
+        const targetCell = np.content.widgets[cellIndex];
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(
-          np.content,
+        const result = await runWithKernel(
           np.sessionContext,
-          sessionDialogs ?? undefined,
-          translator ?? undefined
+          targetCell?.model.type === 'code',
+          () => {
+            np.content.activeCellIndex = cellIndex;
+            return NotebookActions.run(np.content, np.sessionContext);
+          }
         );
-        return (
-          runCellKernelError({
-            isCodeCell,
-            hasNoKernel: np.sessionContext.hasNoKernel
-          }) ?? undefined
-        );
+        if (typeof result === 'string') {
+          return result;
+        }
       }
     });
 
