@@ -32,6 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import { runCellWithKernel } from './run-cell-kernel';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2297,14 +2298,37 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
+        const sessionContext = np.sessionContext;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(np.content, np.sessionContext);
+        const result = await runCellWithKernel(
+          {
+            get hasNoKernel() {
+              return sessionContext.hasNoKernel;
+            },
+            // The document context starts the session's initialization once
+            // it has read the kernelspec, so wait for that first.
+            initialize: async () => {
+              await np.context.ready;
+              return sessionContext.initialize();
+            },
+            startKernel: () => sessionContext.startKernel()
+          },
+          () => np.content.widgets,
+          args.cellIndex,
+          cell => cell.model.type === 'code',
+          index => {
+            np.content.activeCellIndex = index;
+            return NotebookActions.run(np.content, sessionContext);
+          }
+        );
+        if (typeof result === 'string') {
+          return result;
+        }
       }
     });
 
