@@ -32,7 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
-import { cellIndexError } from './cell-index';
+import { resolveCellIndex } from './cell-index';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2194,14 +2194,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const indexError = cellIndexError(args.cellIndex, model.cells.length);
-        if (indexError) {
-          return indexError;
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length);
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
         }
 
         return {
-          type: model.cells[args.cellIndex as number].cell_type,
-          source: model.cells[args.cellIndex as number].source
+          type: model.cells[cellIndex].cell_type,
+          source: model.cells[cellIndex].source
         };
       }
     });
@@ -2247,14 +2247,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        const indexError = cellIndexError(
+        const cellIndex = resolveCellIndex(
           args.cellIndex,
           np.content.widgets.length
         );
-        if (indexError) {
-          return indexError;
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
         }
-        const cellIndex = args.cellIndex as number;
 
         const cell = np.content.widgets[cellIndex];
 
@@ -2275,14 +2274,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const indexError = cellIndexError(args.cellIndex, model.cells.length, {
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length, {
           forInsert: true,
           outcome: 'No cell was inserted.'
         });
-        if (indexError) {
-          return indexError;
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
         }
-        const cellIndex = args.cellIndex as number;
         const cellType = args.cellType as 'code' | 'markdown';
 
         model.insertCell(cellIndex, {
@@ -2302,13 +2300,12 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const indexError = cellIndexError(args.cellIndex, model.cells.length, {
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length, {
           outcome: 'No cell was deleted.'
         });
-        if (indexError) {
-          return indexError;
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
         }
-        const cellIndex = args.cellIndex as number;
 
         model.deleteCell(cellIndex);
 
