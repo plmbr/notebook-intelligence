@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, is_cell_index_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2243,7 +2243,7 @@ async def get_cell_type_and_source(args) -> str:
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-type-and-source', {"cellIndex": args['cell_index'] })
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(ui_cmd_response, is_error=is_cell_index_error(ui_cmd_response))
 
 
 @tool(
@@ -2287,6 +2287,8 @@ async def get_cell_output(args) -> str:
         )
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": args['cell_index']})
+    if is_cell_index_error(ui_cmd_response):
+        return tool_text_response(ui_cmd_response, is_error=True)
 
     # The frontend command returns `cellOutputAsText`, not a MIME-bundle dict.
     # Stringify an unexpected structured value before applying the text cap.
@@ -2325,6 +2327,8 @@ async def delete_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": args['cell_index']})
+    if is_cell_index_error(ui_cmd_response):
+        return tool_text_response(ui_cmd_response, is_error=True)
 
     return tool_text_response(f"Deleted the cell at index: {args['cell_index']}")
 
@@ -2340,7 +2344,7 @@ async def insert_cell(args) -> str:
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(ui_cmd_response, is_error=is_cell_index_error(ui_cmd_response))
 
 @tool("run-cell", "Runs the cell at zero-based index.", {"cell_index": int})
 async def run_cell(args) -> str:
