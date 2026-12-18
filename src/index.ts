@@ -32,6 +32,10 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import {
+  cellDeleteProtectionError,
+  cellEditProtectionError
+} from './cell-protection';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2212,6 +2216,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         const cellIndex = args.cellIndex as number;
         const cellType = args.cellType as 'code' | 'markdown';
         const cell = model.getCell(cellIndex);
+        const protectionError = cellEditProtectionError(
+          cellIndex,
+          cell?.metadata,
+          cell?.cell_type !== cellType
+        );
+        if (protectionError) {
+          return protectionError;
+        }
 
         model.deleteCell(cellIndex);
         model.insertCell(cellIndex, {
@@ -2284,6 +2296,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         }
         const model = np.model.sharedModel;
         const cellIndex = args.cellIndex as number;
+        const protectionError = cellDeleteProtectionError(
+          cellIndex,
+          model.getCell(cellIndex)?.metadata
+        );
+        if (protectionError) {
+          return protectionError;
+        }
 
         model.deleteCell(cellIndex);
 

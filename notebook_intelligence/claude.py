@@ -2312,8 +2312,9 @@ async def set_cell_type_and_source(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    is_error = isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error")
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(ui_cmd_response, is_error=is_error)
 
 @tool("delete-cell", "Deletes the cell at zero-based index.", {"cell_index": int})
 async def delete_cell(args) -> str:
@@ -2325,6 +2326,8 @@ async def delete_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": args['cell_index']})
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return tool_text_response(ui_cmd_response, is_error=True)
 
     return tool_text_response(f"Deleted the cell at index: {args['cell_index']}")
 
