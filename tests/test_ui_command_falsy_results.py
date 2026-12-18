@@ -81,6 +81,12 @@ def test_claude_get_number_of_cells_reports_zero(monkeypatch):
     assert is_error is False
 
 
+def test_empty_cell_output_says_text_output():
+    # The frontend collects only text outputs, so a cell whose only output
+    # is an image also answers ''.
+    assert EMPTY_CELL_OUTPUT == "The cell has no text output."
+
+
 def test_builtin_get_cell_output_reports_empty_output():
     assert (
         _run_builtin(toolsets.get_cell_output, "", cell_index=0)

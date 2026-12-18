@@ -11,4 +11,4 @@ NOTEBOOK_NOT_FOUND_ERROR = (
     "Error: could not find the notebook. It may have been closed or renamed, "
     "or no notebook is open."
 )
-EMPTY_CELL_OUTPUT = "The cell has no output."
+EMPTY_CELL_OUTPUT = "The cell has no text output."
