@@ -461,7 +461,7 @@ async def run_cell(cell_index: int, **args) -> str:
 @nbapi.auto_approve
 @nbapi.tool
 async def save_notebook(**args) -> str:
-    """Save the changes in active notebook to disk.
+    """Save the changes in the notebook this request is working on to disk.
     """
     response: ChatResponse = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})

@@ -1702,7 +1702,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       execute: async args => {
         const np = resolveTargetNotebook(args);
         if (!np) {
-          return 'Cannot rename non notebook files';
+          return 'Error: could not find the notebook to rename.';
         }
         const oldPath = np.context.path;
         const newPath = renamedNotebookPath(oldPath, args.newName as string);

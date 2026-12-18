@@ -2364,9 +2364,9 @@ async def run_cell(args) -> str:
 
     return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
 
-@tool("save-notebook", "Saves the changes in active notebook to disk.", {})
+@tool("save-notebook", "Saves the changes in the notebook this request is working on to disk.", {})
 async def save_notebook(args) -> str:
-    """Save the changes in active notebook to disk.
+    """Save the changes in the notebook this request is working on to disk.
     """
     response: ChatResponse = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
