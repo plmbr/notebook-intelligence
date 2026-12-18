@@ -47,8 +47,11 @@ class UserInputCancelledError(RuntimeError):
 
 
 # Two retries after a failing round of tool calls; a model that keeps
-# sending a bad call would otherwise loop until RecursionError.
+# sending a bad call would otherwise loop until RecursionError. The total
+# cap catches a model that resets the consecutive count with a harmless
+# successful call between retries.
 MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS = 3
+MAX_FAILED_TOOL_ROUNDS_PER_TURN = 6
 MAX_TOOL_ERROR_CHARS = 2000
 SKIPPED_TOOL_CALL_RESULT = "Error: skipped because an earlier tool call in this round failed."
 
@@ -58,12 +61,16 @@ class _ToolCallFailed(Exception):
     the span failed, so the dispatch loop can tell it from other errors."""
 
     def __init__(self, error: Exception):
-        super().__init__(str(error))
+        super().__init__(type(error).__name__)
         self.error = error
 
 
 def _tool_error_result(error: Exception) -> str:
-    text = redact_env_secrets(f"Error: {type(error).__name__}: {error}")
+    try:
+        text = f"Error: {type(error).__name__}: {error}"
+    except Exception:
+        text = f"Error: {type(error).__name__}"
+    text = redact_env_secrets(text)
     if len(text) > MAX_TOOL_ERROR_CHARS:
         text = text[:MAX_TOOL_ERROR_CHARS] + " ... [truncated]"
     return text
@@ -1003,9 +1010,11 @@ class ChatParticipant:
         # TODO overrides options arg
         options = {'tool_choice': tool_choice}
         consecutive_failed_rounds = 0
+        failed_rounds = 0
+        failed_tool_names = []
 
         async def _tool_call_loop(tool_call_rounds: list):
-            nonlocal consecutive_failed_rounds
+            nonlocal consecutive_failed_rounds, failed_rounds
             try:
                 if request.cancel_token.is_cancel_requested:
                     return
@@ -1136,6 +1145,8 @@ class ChatParticipant:
                         log.error("Tool '%s' raised an error", tool_name, exc_info=failure.error)
                         tool_call_response = _tool_error_result(failure.error)
                         failed_tool_name = tool_name
+                        if tool_name not in failed_tool_names:
+                            failed_tool_names.append(tool_name)
 
                     function_call_result_message = {
                         "role": "tool",
@@ -1150,9 +1161,13 @@ class ChatParticipant:
                         consecutive_failed_rounds = 0
                     else:
                         consecutive_failed_rounds += 1
-                    if consecutive_failed_rounds >= MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS:
+                        failed_rounds += 1
+                    if (
+                        consecutive_failed_rounds >= MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS
+                        or failed_rounds >= MAX_FAILED_TOOL_ROUNDS_PER_TURN
+                    ):
                         trans = i18n.response_bundle(response)
-                        response.stream(MarkdownData(trans.__("Stopped because the tool '%1' kept failing. You can check server logs for more details.", failed_tool_name)))
+                        response.stream(MarkdownData(trans.__("Stopped because tool calls kept failing (%1). You can check server logs for more details.", ", ".join(failed_tool_names))))
                         response.finish()
                         return
                     await _tool_call_loop(tool_call_rounds)

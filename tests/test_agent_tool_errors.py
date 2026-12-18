@@ -153,9 +153,54 @@ def test_a_tool_that_keeps_failing_ends_the_turn():
     chat_model, response = _run([run_cell], None, completions=completions)
 
     assert chat_model.completions.call_count == api.MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS
-    assert "kept failing" in _streamed_text(response)
-    assert "run_cell" in _streamed_text(response)
+    assert "tool calls kept failing (run_cell)" in _streamed_text(response)
     response.finish.assert_called_once()
+
+
+def _good_call(n):
+    return _completion(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_tool_call(f"ok{n}", "run_cell", '{"cell_index": 0}')],
+        }
+    )
+
+
+def test_interleaved_good_calls_cannot_dodge_the_cap():
+    broken = _raising_tool(ValueError("bad"))
+    completions = []
+    for n in range(20):
+        completions += [_bad_call(n), _good_call(n)]
+    # Alternate between two failing tools so both are named.
+    for n in range(0, len(completions), 4):
+        completions[n] = _completion(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call(f"s{n}", "save_notebook", "{}")],
+            }
+        )
+    chat_model, response = _run([run_cell, broken], None, completions=completions)
+
+    # Six failing rounds, with a good round after each of the first five.
+    assert chat_model.completions.call_count == 2 * api.MAX_FAILED_TOOL_ROUNDS_PER_TURN - 1
+    text = _streamed_text(response)
+    assert "tool calls kept failing (save_notebook, run_cell)" in text
+    response.finish.assert_called_once()
+
+
+def test_an_unprintable_error_falls_back_to_its_type():
+    class Unprintable(Exception):
+        def __str__(self):
+            raise RuntimeError("no")
+
+    chat_model, _ = _run(
+        [_raising_tool(Unprintable())], [_tool_call("c1", "save_notebook", "{}")]
+    )
+
+    [result] = _tool_results(chat_model)
+    assert result["content"] == "Error: Unprintable"
 
 
 def test_a_successful_round_resets_the_failure_count():
@@ -231,6 +276,7 @@ def test_a_span_error_is_not_reported_as_a_tool_failure(monkeypatch):
 
 
 def test_error_text_is_redacted(monkeypatch):
+    monkeypatch.delenv("NBI_DISABLE_OUTPUT_SCRUB", raising=False)
     # No known credential prefix, so only the env-var pass can catch it.
     secret = "q7Zt0pLm4XvB9nKs2RwY8cHd"
     monkeypatch.setenv("NBI_TEST_API_KEY", secret)

@@ -2627,7 +2627,7 @@ msgid "Stop using current file as context"
 msgstr ""
 
 #: notebook_intelligence/api.py
-msgid "Stopped because the tool '%1' kept failing. You can check server logs for more details."
+msgid "Stopped because tool calls kept failing (%1). You can check server logs for more details."
 msgstr ""
 
 #: src/components/perf-panel.tsx
