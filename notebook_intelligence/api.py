@@ -22,7 +22,7 @@ from notebook_intelligence import i18n, perf
 from notebook_intelligence.config import NBIConfig
 from notebook_intelligence.i18n import TranslationBundle
 from notebook_intelligence.ruleset import RuleContext
-from notebook_intelligence.util import ThreadSafeWebSocketConnector
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, redact_env_secrets
 
 log = logging.getLogger(__name__)
 
@@ -1085,8 +1085,18 @@ class ChatParticipant:
                         if turn is not None
                         else contextlib.nullcontext()
                     )
-                    with span_cm:
-                        tool_call_response = await tool_to_call.handle_tool_call(request, response, tool_context, args)
+                    try:
+                        with span_cm:
+                            tool_call_response = await tool_to_call.handle_tool_call(request, response, tool_context, args)
+                    except (UserInputCancelledError, UICommandCancelledError):
+                        raise
+                    except Exception as error:
+                        # The model gets the failure as this tool's result,
+                        # so it can retry (e.g. with a missing argument).
+                        log.exception("Tool '%s' raised an error", tool_name)
+                        tool_call_response = redact_env_secrets(
+                            f"Error: {type(error).__name__}: {error}"
+                        )
 
                     function_call_result_message = {
                         "role": "tool",
