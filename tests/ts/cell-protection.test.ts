@@ -3,7 +3,8 @@
 import {
   isCellDeletable,
   isCellEditable,
-  resolveUnlockedCell
+  resolveUnlockedCell,
+  setUnlockedCellTypeAndSource
 } from '../../src/cell-protection';
 
 describe('isCellEditable / isCellDeletable', () => {
@@ -58,10 +59,8 @@ describe('resolveUnlockedCell', () => {
     );
   });
 
-  it('refuses to edit an undeletable cell, since the edit replaces it', () => {
-    expect(resolveUnlockedCell([UNDELETABLE], 0, 'edit')).toMatch(
-      /^Error: cell 0 is protected from deletion .*editing it would replace it/
-    );
+  it('allows editing an undeletable cell', () => {
+    expect(resolveUnlockedCell([UNDELETABLE], 0, 'edit')).toBe(0);
   });
 
   it('allows deleting a cell that is only read-only', () => {
@@ -72,5 +71,92 @@ describe('resolveUnlockedCell', () => {
     expect(resolveUnlockedCell([UNLOCKED, UNDELETABLE], 1, 'delete')).toBe(
       'Error: cell 1 is protected from deletion (its metadata has "deletable": false), so it was not deleted. Ask the user to delete it or remove the protection.'
     );
+  });
+});
+
+describe('setUnlockedCellTypeAndSource', () => {
+  function makeCell(cellType: string, metadata: Record<string, unknown>) {
+    const cell = {
+      id: `${cellType}-cell`,
+      cell_type: cellType,
+      metadata,
+      source: 'old',
+      setSource(source: string) {
+        cell.source = source;
+      }
+    };
+    return cell;
+  }
+
+  function makeModel(cell: ReturnType<typeof makeCell>) {
+    const cells: Array<Record<string, unknown>> = [cell];
+    return {
+      cells: cells as unknown as ReturnType<typeof makeCell>[],
+      deleteCell: jest.fn((index: number) => {
+        cells.splice(index, 1);
+      }),
+      insertCell: jest.fn((index: number, value: Record<string, unknown>) => {
+        cells.splice(index, 0, value);
+      })
+    };
+  }
+
+  // nbgrader's LockCells marks solution cells this way.
+  const SOLUTION = { deletable: false, nbgrader: { solution: true } };
+
+  it('edits a same-type undeletable cell in place', () => {
+    const cell = makeCell('code', SOLUTION);
+    const model = makeModel(cell);
+    expect(setUnlockedCellTypeAndSource(model, 0, 'code', 'answer')).toBe(true);
+    expect(model.cells[0]).toBe(cell);
+    expect(cell.id).toBe('code-cell');
+    expect(cell.source).toBe('answer');
+    expect(cell.metadata).toBe(SOLUTION);
+    expect(model.deleteCell).not.toHaveBeenCalled();
+    expect(model.insertCell).not.toHaveBeenCalled();
+  });
+
+  it('refuses a type change of an undeletable cell', () => {
+    const cell = makeCell('code', SOLUTION);
+    const model = makeModel(cell);
+    expect(setUnlockedCellTypeAndSource(model, 0, 'markdown', 'x')).toMatch(
+      /^Error: cell 0 is protected from deletion .*changing its type would replace it/
+    );
+    expect(model.cells[0]).toBe(cell);
+    expect(cell.source).toBe('old');
+    expect(model.deleteCell).not.toHaveBeenCalled();
+  });
+
+  it.each(['code', 'markdown'])(
+    'refuses a read-only cell (new type %s)',
+    cellType => {
+      const cell = makeCell('code', { editable: false });
+      const model = makeModel(cell);
+      expect(setUnlockedCellTypeAndSource(model, 0, cellType, 'x')).toBe(
+        'Error: cell 0 is read-only (its metadata has "editable": false), so it was left unchanged. Ask the user to make it editable first.'
+      );
+      expect(cell.source).toBe('old');
+      expect(model.deleteCell).not.toHaveBeenCalled();
+    }
+  );
+
+  it('replaces an unlocked cell on a type change, keeping its metadata', () => {
+    const metadata = { tags: ['a'] };
+    const model = makeModel(makeCell('code', metadata));
+    expect(setUnlockedCellTypeAndSource(model, 0, 'markdown', 'x')).toBe(true);
+    expect(model.deleteCell).toHaveBeenCalledWith(0);
+    expect(model.insertCell).toHaveBeenCalledWith(0, {
+      cell_type: 'markdown',
+      metadata,
+      source: 'x'
+    });
+  });
+
+  it('refuses an index that names no cell without touching the model', () => {
+    const model = makeModel(makeCell('code', {}));
+    expect(setUnlockedCellTypeAndSource(model, -1, 'code', 'x')).toBe(
+      'Error: cell_index must be an integer from 0 to 0, not -1.'
+    );
+    expect(model.deleteCell).not.toHaveBeenCalled();
   });
 });

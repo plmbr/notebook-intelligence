@@ -56,12 +56,53 @@ export function resolveUnlockedCell(
   if (action === 'edit' && !isCellEditable(metadata)) {
     return `Error: cell ${index} is read-only (its metadata has "editable": false), so it was left unchanged. Ask the user to make it editable first.`;
   }
-  if (!isCellDeletable(metadata)) {
-    // Stricter than JupyterLab, which lets a user edit such a cell, because
-    // this tool replaces the cell to edit it; #560 makes same-type edits in place.
-    return action === 'edit'
-      ? `Error: cell ${index} is protected from deletion (its metadata has "deletable": false), and editing it would replace it, so it was left unchanged. Ask the user to make the change or remove the protection.`
-      : `Error: cell ${index} is protected from deletion (its metadata has "deletable": false), so it was not deleted. Ask the user to delete it or remove the protection.`;
+  if (action === 'delete' && !isCellDeletable(metadata)) {
+    return `Error: cell ${index} is protected from deletion (its metadata has "deletable": false), so it was not deleted. Ask the user to delete it or remove the protection.`;
   }
   return index;
+}
+
+interface ISourceCell extends ICellWithMetadata {
+  readonly cell_type: string;
+  setSource(source: string): void;
+}
+
+export interface ICellNotebookModel {
+  readonly cells: readonly ISourceCell[];
+  deleteCell(index: number): void;
+  insertCell(index: number, cell: Record<string, unknown>): unknown;
+}
+
+/**
+ * The agent's `set-cell-type-and-source` edit. Returns true when the cell
+ * was changed, or an `Error: ...` message when it was left alone.
+ *
+ * A same-type edit updates the existing cell's source, so it keeps its
+ * id, metadata, outputs and attachments and needs only `editable`, like a
+ * manual edit (nbgrader solution cells are `deletable: false` but
+ * editable). A type change replaces the cell, so it also needs the cell
+ * to be deletable.
+ */
+export function setUnlockedCellTypeAndSource(
+  model: ICellNotebookModel,
+  cellIndex: unknown,
+  cellType: string,
+  source: string
+): true | string {
+  const index = resolveUnlockedCell(model.cells, cellIndex, 'edit');
+  if (typeof index === 'string') {
+    return index;
+  }
+  const cell = model.cells[index];
+  if (cell.cell_type === cellType) {
+    cell.setSource(source);
+    return true;
+  }
+  if (!isCellDeletable(cell.metadata)) {
+    return `Error: cell ${index} is protected from deletion (its metadata has "deletable": false), and changing its type would replace it, so it was left unchanged. Ask the user to change the type or remove the protection.`;
+  }
+  const metadata = cell.metadata;
+  model.deleteCell(index);
+  model.insertCell(index, { cell_type: cellType, metadata, source });
+  return true;
 }

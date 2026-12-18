@@ -32,8 +32,11 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
-import { resolveUnlockedCell } from './cell-protection';
-import { ISharedNotebook } from '@jupyter/ydoc';
+import {
+  resolveUnlockedCell,
+  setUnlockedCellTypeAndSource
+} from './cell-protection';
+import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
 
@@ -2210,25 +2213,17 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         }
         const model = np.model.sharedModel;
 
-        const cellIndex = resolveUnlockedCell(
-          model.cells,
+        return setUnlockedCellTypeAndSource(
+          {
+            cells: model.cells,
+            deleteCell: index => model.deleteCell(index),
+            insertCell: (index, cell) =>
+              model.insertCell(index, cell as SharedCell.Cell)
+          },
           args.cellIndex,
-          'edit'
+          args.cellType as string,
+          args.source as string
         );
-        if (typeof cellIndex === 'string') {
-          return cellIndex;
-        }
-        const cellType = args.cellType as 'code' | 'markdown';
-        const cell = model.getCell(cellIndex);
-
-        model.deleteCell(cellIndex);
-        model.insertCell(cellIndex, {
-          cell_type: cellType,
-          metadata: cell.metadata,
-          source: args.source as string
-        });
-
-        return true;
       }
     });
 
