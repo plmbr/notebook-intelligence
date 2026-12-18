@@ -22,6 +22,7 @@ import {
   RESPONSE_BUTTON_COMMAND_ALLOWLIST,
   RUN_UI_COMMAND_ALLOWLIST
 } from './command-ids';
+import { runUICommandResponseData } from './run-ui-command-response';
 import {
   formatElapsedSeconds,
   isHeartbeatStale
@@ -3366,7 +3367,7 @@ function SidebarComponent(props: any) {
             );
             // `unknown` rather than `string`: a JupyterLab command can
             // resolve to an object or undefined, and this value only goes
-            // on to `|| 'void'` and JSON. Upstream reached the same runtime
+            // on to `runUICommandResponseData` and JSON. Upstream reached the same runtime
             // value through `execute`'s `any`.
             let result: unknown = 'void';
             // This branch executes with no user interaction, so an id the
@@ -3384,16 +3385,10 @@ function SidebarComponent(props: any) {
               result = `Error executing command: ${error}`;
             }
 
-            const data = {
-              callback_id: response.data.callback_id,
-              result: result || 'void'
-            };
-
-            try {
-              JSON.stringify(data);
-            } catch (error) {
-              data.result = 'Could not serialize the result';
-            }
+            const data = runUICommandResponseData(
+              response.data.callback_id,
+              result
+            );
 
             NBIAPI.sendWebSocketMessage(
               messageId,
@@ -3907,16 +3902,10 @@ function SidebarComponent(props: any) {
               result = `Error executing command: ${error}`;
             }
 
-            const data = {
-              callback_id: response.data.callback_id,
-              result: result || 'void'
-            };
-
-            try {
-              JSON.stringify(data);
-            } catch (error) {
-              data.result = 'Could not serialize the result';
-            }
+            const data = runUICommandResponseData(
+              response.data.callback_id,
+              result
+            );
 
             NBIAPI.sendWebSocketMessage(
               runUiMessageId,

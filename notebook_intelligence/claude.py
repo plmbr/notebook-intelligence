@@ -38,6 +38,7 @@ from notebook_intelligence.inline_completion import (
     inline_completion_user_prompt,
     is_chatbook_inline_language,
 )
+from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
@@ -2230,6 +2231,8 @@ async def get_number_of_cells(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-number-of-cells', {})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
@@ -2242,6 +2245,8 @@ async def get_cell_type_and_source(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-type-and-source', {"cellIndex": args['cell_index'] })
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
@@ -2287,6 +2292,10 @@ async def get_cell_output(args) -> str:
         )
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": args['cell_index']})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
+    if ui_cmd_response == "":
+        return tool_text_response(EMPTY_CELL_OUTPUT)
 
     # The frontend command returns `cellOutputAsText`, not a MIME-bundle dict.
     # Stringify an unexpected structured value before applying the text cap.
@@ -2312,6 +2321,8 @@ async def set_cell_type_and_source(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
@@ -2339,6 +2350,8 @@ async def insert_cell(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
