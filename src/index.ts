@@ -32,10 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
-import {
-  cellDeleteProtectionError,
-  cellEditProtectionError
-} from './cell-protection';
+import { resolveUnlockedCell } from './cell-protection';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2213,17 +2210,16 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         }
         const model = np.model.sharedModel;
 
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveUnlockedCell(
+          model.cells,
+          args.cellIndex,
+          'edit'
+        );
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
         const cellType = args.cellType as 'code' | 'markdown';
         const cell = model.getCell(cellIndex);
-        const protectionError = cellEditProtectionError(
-          cellIndex,
-          cell?.metadata,
-          cell?.cell_type !== cellType
-        );
-        if (protectionError) {
-          return protectionError;
-        }
 
         model.deleteCell(cellIndex);
         model.insertCell(cellIndex, {
@@ -2295,13 +2291,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = args.cellIndex as number;
-        const protectionError = cellDeleteProtectionError(
-          cellIndex,
-          model.getCell(cellIndex)?.metadata
+        const cellIndex = resolveUnlockedCell(
+          model.cells,
+          args.cellIndex,
+          'delete'
         );
-        if (protectionError) {
-          return protectionError;
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
         }
 
         model.deleteCell(cellIndex);

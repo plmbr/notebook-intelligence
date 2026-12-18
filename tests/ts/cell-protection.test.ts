@@ -1,10 +1,9 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
 import {
-  cellDeleteProtectionError,
-  cellEditProtectionError,
   isCellDeletable,
-  isCellEditable
+  isCellEditable,
+  resolveUnlockedCell
 } from '../../src/cell-protection';
 
 describe('isCellEditable / isCellDeletable', () => {
@@ -25,41 +24,53 @@ describe('isCellEditable / isCellDeletable', () => {
   });
 });
 
-describe('cellEditProtectionError', () => {
-  it('allows editing an unlocked cell', () => {
-    expect(cellEditProtectionError(0, {}, false)).toBeNull();
-    expect(cellEditProtectionError(0, {}, true)).toBeNull();
-  });
+const READ_ONLY = { metadata: { editable: false } };
+const UNDELETABLE = { metadata: { deletable: false } };
+const UNLOCKED = { metadata: {} };
 
-  it.each([false, true])(
-    'refuses a read-only cell (type change: %p)',
-    changesType => {
-      expect(cellEditProtectionError(2, { editable: false }, changesType)).toBe(
-        'Error: cell 2 is read-only (its metadata has "editable": false), so it was left unchanged. Ask the user to make it editable first.'
+describe('resolveUnlockedCell', () => {
+  it.each(['edit', 'delete'] as const)(
+    '%s returns an unlocked cell',
+    action => {
+      expect(resolveUnlockedCell([UNLOCKED, {}], 1, action)).toBe(1);
+      expect(resolveUnlockedCell([UNLOCKED, {}], '1', action)).toBe(1);
+    }
+  );
+
+  it.each(['edit', 'delete'] as const)(
+    '%s refuses an index that names no cell before reading the lock',
+    action => {
+      const cells = [UNDELETABLE, UNDELETABLE];
+      for (const cellIndex of [-1, 2, 1.5, '-1', 'one', undefined]) {
+        expect(resolveUnlockedCell(cells, cellIndex, action)).toBe(
+          `Error: cell_index must be an integer from 0 to 1, not ${String(cellIndex)}.`
+        );
+      }
+      expect(resolveUnlockedCell([], 0, action)).toBe(
+        'Error: the notebook has no cells.'
       );
     }
   );
 
-  it('allows a same-type edit of an undeletable cell', () => {
-    expect(cellEditProtectionError(1, { deletable: false }, false)).toBeNull();
-  });
-
-  it('refuses a type change of an undeletable cell', () => {
-    expect(cellEditProtectionError(1, { deletable: false }, true)).toMatch(
-      /^Error: cell 1 is protected from deletion .*changing its type would replace it/
+  it('refuses to edit a read-only cell', () => {
+    expect(resolveUnlockedCell([UNLOCKED, READ_ONLY], 1, 'edit')).toBe(
+      'Error: cell 1 is read-only (its metadata has "editable": false), so it was left unchanged. Ask the user to make it editable first.'
     );
   });
-});
 
-describe('cellDeleteProtectionError', () => {
-  it('allows deleting an unlocked or merely read-only cell', () => {
-    expect(cellDeleteProtectionError(0, {})).toBeNull();
-    expect(cellDeleteProtectionError(0, { editable: false })).toBeNull();
+  it('refuses to edit an undeletable cell, since the edit replaces it', () => {
+    expect(resolveUnlockedCell([UNDELETABLE], 0, 'edit')).toMatch(
+      /^Error: cell 0 is protected from deletion .*editing it would replace it/
+    );
   });
 
-  it('refuses an undeletable cell', () => {
-    expect(cellDeleteProtectionError(3, { deletable: false })).toBe(
-      'Error: cell 3 is protected from deletion (its metadata has "deletable": false), so it was not deleted. Ask the user to delete it or remove the protection.'
+  it('allows deleting a cell that is only read-only', () => {
+    expect(resolveUnlockedCell([READ_ONLY], 0, 'delete')).toBe(0);
+  });
+
+  it('refuses to delete an undeletable cell', () => {
+    expect(resolveUnlockedCell([UNLOCKED, UNDELETABLE], 1, 'delete')).toBe(
+      'Error: cell 1 is protected from deletion (its metadata has "deletable": false), so it was not deleted. Ask the user to delete it or remove the protection.'
     );
   });
 });
