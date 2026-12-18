@@ -37,8 +37,7 @@ require a configured chat provider skip cleanly on a fresh Galata workspace.
 
 ## Running locally
 
-The UI tests need Node.js 20 or newer (Playwright's minimum), even though the
-extension itself builds with Node 18.
+The UI tests need Node.js 20 or newer (Playwright's minimum).
 
 Galata's minor version must match JupyterLab's: Galata 5.6.x drives
 JupyterLab 4.6.x, and a mismatched pair times out in the `page` fixture before
@@ -50,7 +49,10 @@ From the repository root:
 ```bash
 # Install the extension into the dev environment first, with the JupyterLab
 # minor that matches Galata.
-pip install -e .[test] "jupyterlab>=4.6.4,<4.7"
+pip install -e ".[test]" "jupyterlab>=4.6.4,<4.7"
+# Older versions cannot serve an extension linked with
+# `jupyter labextension develop` (see CONTRIBUTING.md).
+pip install -U "jupyter_server>=2.21.1" "jupyterlab_server>=2.28.1"
 jlpm
 jlpm build
 
