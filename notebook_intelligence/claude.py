@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, describe_cell_edit_result, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2307,13 +2307,14 @@ async def set_cell_type_and_source(args) -> str:
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or Python code source
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
 
-    return tool_text_response(ui_cmd_response)
+    text, is_error = describe_cell_edit_result(ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("delete-cell", "Deletes the cell at zero-based index.", {"cell_index": int})
 async def delete_cell(args) -> str:
