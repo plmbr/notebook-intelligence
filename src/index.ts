@@ -2300,6 +2300,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const notebook = np.content;
+        const cellIndex = args.cellIndex as number;
+        // `setMode` is protected and missing from older releases, but it is
+        // the only way to change the mode without focusing the active cell.
+        const setMode = (
+          notebook as unknown as {
+            setMode?: (mode: NotebookMode, options: { focus: boolean }) => void;
+          }
+        ).setMode;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
@@ -2308,32 +2316,32 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         // is on while the agent is running.
         await runKeepingEditMode(
           notebook,
+          cellIndex,
           () => {
-            notebook.activeCellIndex = args.cellIndex as number;
+            notebook.activeCellIndex = cellIndex;
             return NotebookActions.run(notebook, np.sessionContext);
           },
           {
-            setMode: (mode, focus) => {
-              // `setMode` is protected and missing from older releases, but
-              // it is the only way to change the mode without focusing the
-              // active cell.
-              const setMode = (
-                notebook as unknown as {
-                  setMode?: (
-                    mode: NotebookMode,
-                    options: { focus: boolean }
-                  ) => void;
-                }
-              ).setMode;
-              if (setMode) {
-                setMode.call(notebook, mode, { focus });
-              } else {
-                notebook.mode = mode;
+            setMode: setMode
+              ? (mode, focus) => setMode.call(notebook, mode, { focus })
+              : undefined,
+            isMarkdownCell: index =>
+              notebook.widgets[index]?.model.type === 'markdown',
+            editorHasFocus: () =>
+              notebook.activeCell?.editorWidget?.node.contains(
+                document.activeElement
+              ) === true,
+            isCurrentWidget: () => app.shell.currentWidget === np,
+            scrollToCell: index => {
+              notebook.scrollToItem(index, 'smart').catch(() => undefined);
+            },
+            focusedElement: () => document.activeElement,
+            restoreFocus: element => {
+              if (element instanceof HTMLElement && element.isConnected) {
+                element.focus({ preventScroll: true });
               }
             },
-            editorHasFocus: () =>
-              notebook.activeCell?.editor?.hasFocus() === true,
-            isCurrentWidget: () => app.shell.currentWidget === np
+            settled: () => new Promise(resolve => setTimeout(resolve, 0))
           }
         );
       }

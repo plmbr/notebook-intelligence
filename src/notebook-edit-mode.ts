@@ -4,49 +4,79 @@
 // the same notebook. Free of JupyterLab imports so it can be tested without
 // a notebook.
 
-type NotebookMode = 'command' | 'edit';
+export type NotebookMode = 'command' | 'edit';
 
 interface IModalNotebook {
   readonly mode: NotebookMode;
   activeCellIndex: number;
 }
 
+export interface IKeepEditModeOptions<TFocus> {
+  // Changes the mode without side effects beyond focusing the editor when
+  // `focus` is true. Undefined when the notebook cannot do that.
+  setMode?: (mode: NotebookMode, focus: boolean) => void;
+  isMarkdownCell: (index: number) => boolean;
+  editorHasFocus: () => boolean;
+  isCurrentWidget: () => boolean;
+  // Scrolls a cell into view, replacing any scroll still in progress.
+  scrollToCell: (index: number) => void;
+  focusedElement: () => TFocus;
+  restoreFocus: (element: TFocus) => void;
+  // Resolves once the run action's deferred scroll and focus handling has
+  // finished.
+  settled: () => Promise<void>;
+}
+
 /**
- * Start `run` and, if the notebook was in edit mode, put the user back in
- * edit mode on the cell they were editing.
+ * Start `run`, which makes the cell at `targetIndex` active and runs it, and
+ * put a user who was typing in the notebook back where they were.
  *
- * JupyterLab's run actions switch the notebook to command mode before their
- * first await, so the restore happens as soon as `run` has started rather
- * than after the kernel answers; otherwise the user's keystrokes would be
- * read as notebook shortcuts for as long as the cell runs. The notebook is
- * moved to command mode first, without focus, so that the run action's own
- * mode change and any move of the active cell do not focus another cell.
- * The editor gets focus back only if it had it and the notebook is still
- * the current widget.
+ * JupyterLab's run actions switch to command mode before their first await,
+ * then, without being awaited, scroll to the active cell and activate the
+ * notebook if it had focus or is in edit mode. So the notebook goes to
+ * command mode without focus first, which keeps the run from focusing a
+ * cell. Right after the run starts, the user's cell is made active again and
+ * scrolled to, which replaces the run's scroll to the agent's cell. Edit mode
+ * comes back only when the editor had focus, so the run's activation cannot
+ * pull focus into a notebook the user is not in. Once that activation has
+ * happened, focus goes back to where it was if it moved.
+ *
+ * Nothing is restored when the agent runs the Markdown cell being edited
+ * (running renders it), or when the notebook cannot change mode without
+ * focusing.
  */
-export async function runKeepingEditMode<T>(
+export async function runKeepingEditMode<T, TFocus>(
   notebook: IModalNotebook,
+  targetIndex: number,
   run: () => Promise<T>,
-  options: {
-    setMode: (mode: NotebookMode, focus: boolean) => void;
-    editorHasFocus: () => boolean;
-    isCurrentWidget: () => boolean;
-  }
+  options: IKeepEditModeOptions<TFocus>
 ): Promise<T> {
-  const wasEditing = notebook.mode === 'edit';
-  const activeCellIndex = notebook.activeCellIndex;
-  const editorHadFocus = wasEditing && options.editorHasFocus();
-  if (wasEditing) {
-    options.setMode('command', false);
+  const { setMode } = options;
+  const userIndex = notebook.activeCellIndex;
+  if (
+    !setMode ||
+    notebook.mode !== 'edit' ||
+    (targetIndex === userIndex && options.isMarkdownCell(targetIndex))
+  ) {
+    return run();
   }
+  const editorHadFocus = options.editorHasFocus();
+  const focused = options.focusedElement();
+  setMode('command', false);
   let running: Promise<T>;
   try {
     running = run();
   } finally {
-    if (wasEditing) {
-      notebook.activeCellIndex = activeCellIndex;
-      options.setMode('edit', editorHadFocus && options.isCurrentWidget());
+    notebook.activeCellIndex = userIndex;
+    options.scrollToCell(userIndex);
+    if (editorHadFocus && options.isCurrentWidget()) {
+      setMode('edit', true);
     }
+  }
+  running.catch(() => undefined);
+  await options.settled();
+  if (editorHadFocus && options.focusedElement() !== focused) {
+    options.restoreFocus(focused);
   }
   return running;
 }
