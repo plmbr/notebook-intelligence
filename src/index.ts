@@ -32,6 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import { runKeepingEditMode } from './notebook-edit-mode';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -49,6 +50,7 @@ import {
 import {
   INotebookTracker,
   NotebookActions,
+  NotebookMode,
   NotebookPanel
 } from '@jupyterlab/notebook';
 import { CodeEditor } from '@jupyterlab/codeeditor';
@@ -2297,14 +2299,59 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
+        const notebook = np.content;
+        const cellIndex = args.cellIndex as number;
+        // `setMode` is protected and missing from older releases, but it is
+        // the only way to change the mode without focusing the active cell.
+        const setMode = (
+          notebook as unknown as {
+            setMode?: (mode: NotebookMode, options: { focus: boolean }) => void;
+          }
+        ).setMode;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(np.content, np.sessionContext);
+        await runKeepingEditMode(
+          notebook,
+          cellIndex,
+          () => {
+            notebook.activeCellIndex = cellIndex;
+            return NotebookActions.run(notebook, np.sessionContext);
+          },
+          {
+            setMode: setMode
+              ? (mode, focus) => setMode.call(notebook, mode, { focus })
+              : undefined,
+            cellCount: () => notebook.widgets.length,
+            isMarkdownCell: index =>
+              notebook.widgets[index]?.model.type === 'markdown',
+            editorHasFocus: () =>
+              notebook.activeCell?.editorWidget?.node.contains(
+                document.activeElement
+              ) === true,
+            isCurrentWidget: () => app.shell.currentWidget === np,
+            scrollOffset: () => notebook.outerNode.scrollTop,
+            restoreView: async (offset, index) => {
+              // `scrollTo` updates the windowed list's own offset at once,
+              // which the `scrollToItem` after it measures from.
+              notebook.scrollTo(offset);
+              await notebook
+                .scrollToItem(index, 'smart')
+                .catch(() => undefined);
+              // Let the run's handler, waiting on the same scroll, go first.
+              await new Promise(resolve => setTimeout(resolve, 0));
+            },
+            focusedElement: () => document.activeElement,
+            restoreFocus: element => {
+              if (element instanceof HTMLElement && element.isConnected) {
+                element.focus({ preventScroll: true });
+              }
+            }
+          }
+        );
       }
     });
 
