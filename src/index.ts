@@ -32,6 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import { runKeepingEditMode } from './notebook-edit-mode';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -49,6 +50,7 @@ import {
 import {
   INotebookTracker,
   NotebookActions,
+  NotebookMode,
   NotebookPanel
 } from '@jupyterlab/notebook';
 import { CodeEditor } from '@jupyterlab/codeeditor';
@@ -2297,14 +2299,43 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
+        const notebook = np.content;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(np.content, np.sessionContext);
+        await runKeepingEditMode(
+          notebook,
+          () => {
+            notebook.activeCellIndex = args.cellIndex as number;
+            return NotebookActions.run(notebook, np.sessionContext);
+          },
+          {
+            setMode: (mode, focus) => {
+              // `setMode` is protected and missing from older releases, but
+              // it is the only way to change the mode without focusing the
+              // active cell.
+              const setMode = (
+                notebook as unknown as {
+                  setMode?: (
+                    mode: NotebookMode,
+                    options: { focus: boolean }
+                  ) => void;
+                }
+              ).setMode;
+              if (setMode) {
+                setMode.call(notebook, mode, { focus });
+              } else {
+                notebook.mode = mode;
+              }
+            },
+            editorHasFocus: () =>
+              notebook.activeCell?.editor?.hasFocus() === true,
+            isCurrentWidget: () => app.shell.currentWidget === np
+          }
+        );
       }
     });
 
