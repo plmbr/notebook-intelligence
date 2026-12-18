@@ -2,8 +2,9 @@
 
 /**
  * Checks `condition` immediately, then every `intervalMs`, until it returns true
- * (resolves true) or `timeoutMs` elapses (resolves false). No further checks
- * run once the promise settles.
+ * (resolves true) or `timeoutMs` elapses (resolves false). A check that throws
+ * counts as false. The condition is checked once more at the timeout, and no
+ * further checks run once the promise settles.
  */
 export function pollUntil(
   condition: () => boolean,
@@ -19,15 +20,23 @@ export function pollUntil(
       resolve(result);
     };
 
+    const holds = () => {
+      try {
+        return condition();
+      } catch {
+        return false;
+      }
+    };
+
     const check = () => {
-      if (condition()) {
+      if (holds()) {
         finish(true);
       } else {
         pollTimer = setTimeout(check, intervalMs);
       }
     };
 
-    const timeoutTimer = setTimeout(() => finish(false), timeoutMs);
+    const timeoutTimer = setTimeout(() => finish(holds()), timeoutMs);
     check();
   });
 }
