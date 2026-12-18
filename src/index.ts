@@ -2341,10 +2341,11 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           }
         );
         // runCells leaves the active cell alone, so JupyterLab scrolls back
-        // to the user's cell; bring the one the agent ran into view, as the
-        // old activeCellIndex-based run did.
+        // to the user's cell; bring the one the agent ran into view.
+        // scrollToItem only scrolls: scrollToCell would activate the cell and
+        // move focus into its editor, away from whatever the user is doing.
         if (!np.isDisposed && !targetCell.isDisposed) {
-          void np.content.scrollToCell(targetCell, 'smart');
+          void np.content.scrollToItem(cellIndex, 'smart');
         }
         return result;
       }
