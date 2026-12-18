@@ -743,7 +743,13 @@ def creation_failure_message(what: str, ui_cmd_response) -> str:
 
 
 def markdown_code_span(text: str) -> str:
-    """Wrap text in an inline code span that its own backticks can't close."""
+    """Wrap text in an inline code span that its own backticks can't close.
+
+    Whitespace runs, newlines included, become single spaces: Markdown
+    splits blocks before it sees the span, so a blank line in the text
+    would end the span and render what follows as Markdown.
+    """
+    text = ' '.join(text.split())
     longest = max((len(run) for run in re.findall(r'`+', text)), default=0)
     fence = '`' * (longest + 1)
     if text.startswith('`') or text.endswith('`'):

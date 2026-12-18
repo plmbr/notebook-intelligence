@@ -136,7 +136,26 @@ def test_chat_command_detail_cannot_render_as_markdown():
 
 @pytest.mark.parametrize(
     "text,expected",
-    [("a*b*", "`a*b*`"), ("a`b", "``a`b``"), ("`a", "`` `a ``")],
+    [
+        ("a*b*", "`a*b*`"),
+        ("a`b", "``a`b``"),
+        ("`a", "`` `a ``"),
+        ("x\n\n# Kernel *gone*\n", "`x # Kernel *gone*`"),
+        ("a \t\r\n  b", "`a b`"),
+    ],
 )
 def test_markdown_code_span(text, expected):
     assert markdown_code_span(text) == expected
+
+
+def test_chat_command_multi_line_detail_stays_in_one_code_span():
+    participant = BaseChatParticipant()
+    response = _response("Error executing command: x\n\n# Kernel *gone*")
+
+    asyncio.run(
+        participant.handle_ask_mode_chat_request(_request("newPythonFile"), response)
+    )
+
+    assert _streamed_text(response) == (
+        "Could not create the file: `Error executing command: x # Kernel *gone*`"
+    )
