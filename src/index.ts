@@ -13,7 +13,8 @@ import {
   Dialog,
   ICommandPalette,
   MainAreaWidget,
-  Notification
+  Notification,
+  showDialog
 } from '@jupyterlab/apputils';
 import { dispatchShowTour } from './tour/tour-events';
 import { resetTour } from './tour/tour-state';
@@ -32,6 +33,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import { EditableCellType, planCellTypeAndSourceEdit } from './cell-edit';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2202,22 +2204,77 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     });
 
     app.commands.addCommand(CommandIDs.setCellTypeAndSource, {
-      execute: args => {
+      execute: async args => {
         const np = resolveTargetNotebook(args);
         if (!np) {
           return false;
         }
         const model = np.model.sharedModel;
-
+        const plan = planCellTypeAndSourceEdit(
+          model.cells.length,
+          args.cellIndex,
+          args.cellType,
+          args.source,
+          index => model.getCell(index).toJSON()
+        );
+        if (plan.kind === 'invalid') {
+          return plan.error;
+        }
         const cellIndex = args.cellIndex as number;
-        const cellType = args.cellType as 'code' | 'markdown';
+        const cellType = args.cellType as EditableCellType;
+        const source = args.source as string;
         const cell = model.getCell(cellIndex);
 
-        model.deleteCell(cellIndex);
-        model.insertCell(cellIndex, {
-          cell_type: cellType,
-          metadata: cell.metadata,
-          source: args.source as string
+        if (plan.kind === 'set-source') {
+          cell.setSource(source);
+          return true;
+        }
+
+        if (plan.discards.length > 0) {
+          const result = await showDialog({
+            title: trans.__('Change cell type?'),
+            body:
+              cellType === 'code'
+                ? trans.__(
+                    'Changing cell %1 to a code cell removes its attachments.',
+                    cellIndex + 1
+                  )
+                : trans.__(
+                    'Changing cell %1 to a Markdown cell removes its outputs.',
+                    cellIndex + 1
+                  ),
+            buttons: [
+              Dialog.cancelButton(),
+              Dialog.warnButton({ label: trans.__('Change type') })
+            ]
+          });
+          if (!result.button.accept) {
+            return 'The user declined the cell type change; the cell was left unchanged.';
+          }
+          // The notebook can change while the dialog is open.
+          if (model.cells[cellIndex] !== cell) {
+            return 'Error: the cell moved while waiting for confirmation; the cell was left unchanged.';
+          }
+        }
+
+        const raw = cell.toJSON();
+        const metadata = { ...raw.metadata };
+        if (cellType === 'code') {
+          metadata.trusted = true;
+        } else {
+          delete metadata.trusted;
+        }
+        model.transact(() => {
+          model.deleteCell(cellIndex);
+          model.insertCell(cellIndex, {
+            id: raw.id,
+            cell_type: cellType,
+            metadata,
+            source,
+            ...(cellType === 'markdown' && raw.attachments
+              ? { attachments: raw.attachments }
+              : {})
+          });
         });
 
         return true;

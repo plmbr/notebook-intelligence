@@ -642,8 +642,24 @@ msgstr ""
 msgid "Cell output features"
 msgstr ""
 
+#: src/index.ts
+msgid "Change cell type?"
+msgstr ""
+
 #: src/chat-sidebar.tsx
 msgid "Change provider"
+msgstr ""
+
+#: src/index.ts
+msgid "Change type"
+msgstr ""
+
+#: src/index.ts
+msgid "Changing cell %1 to a Markdown cell removes its outputs."
+msgstr ""
+
+#: src/index.ts
+msgid "Changing cell %1 to a code cell removes its attachments."
 msgstr ""
 
 #: notebook_intelligence/acp_agent.py
