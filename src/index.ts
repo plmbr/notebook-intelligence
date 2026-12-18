@@ -32,7 +32,7 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
-import { runWithKernel } from './run-cell-kernel';
+import { runCellWithKernel } from './run-cell-kernel';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2298,20 +2298,32 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        const cellIndex = args.cellIndex as number;
-        const targetCell = np.content.widgets[cellIndex];
+        const sessionContext = np.sessionContext;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        const result = await runWithKernel(
-          np.sessionContext,
-          targetCell?.model.type === 'code',
-          () => {
-            np.content.activeCellIndex = cellIndex;
-            return NotebookActions.run(np.content, np.sessionContext);
+        const result = await runCellWithKernel(
+          {
+            get hasNoKernel() {
+              return sessionContext.hasNoKernel;
+            },
+            // The document context starts the session's initialization once
+            // it has read the kernelspec, so wait for that first.
+            initialize: async () => {
+              await np.context.ready;
+              return sessionContext.initialize();
+            },
+            startKernel: () => sessionContext.startKernel()
+          },
+          () => np.content.widgets,
+          args.cellIndex,
+          cell => cell.model.type === 'code',
+          index => {
+            np.content.activeCellIndex = index;
+            return NotebookActions.run(np.content, sessionContext);
           }
         );
         if (typeof result === 'string') {
