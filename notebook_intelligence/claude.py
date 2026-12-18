@@ -31,6 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
@@ -2349,11 +2350,15 @@ async def run_cell(args) -> str:
     Args:
         cell_index: Zero based cell index
     """
+    cell_index = normalize_cell_index(args.get('cell_index'))
+    if isinstance(cell_index, str):
+        return tool_text_response(cell_index, is_error=True)
     response = get_current_response()
 
-    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": args['cell_index'] if args['cell_index'] is not None else 0})
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})
 
-    return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
+    text, is_error = describe_run_cell_result(cell_index, ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("save-notebook", "Saves the changes in active notebook to disk.", {})
 async def save_notebook(args) -> str:
