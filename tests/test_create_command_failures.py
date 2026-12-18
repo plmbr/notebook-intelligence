@@ -7,6 +7,7 @@ import pytest
 
 import notebook_intelligence.built_in_toolsets as toolsets
 from notebook_intelligence.api import CancelToken, ChatMode, ChatRequest
+from notebook_intelligence.util import markdown_code_span
 from notebook_intelligence.base_chat_participant import (
     BaseChatParticipant,
     CreateNewNotebookTool,
@@ -46,6 +47,14 @@ def _streamed_text(response):
     )
 
 
+def _assert_tool_failure(text, prefix, ui_result):
+    if isinstance(ui_result, str) and ui_result.startswith("Error"):
+        assert text == f"{prefix}: {ui_result}"
+    else:
+        # No meaningless "void" or "{}" suffix.
+        assert text == f"{prefix}."
+
+
 @pytest.mark.parametrize("ui_result", FAILURES)
 def test_create_new_notebook_tool_reports_failure(ui_result):
     response = _response(ui_result)
@@ -57,7 +66,7 @@ def test_create_new_notebook_tool_reports_failure(ui_result):
             {"cell_sources": [{"cell_type": "code", "source": "x = 1"}]},
         )
     )
-    assert text.startswith("Error: could not create the notebook")
+    _assert_tool_failure(text, "Error: could not create the notebook", ui_result)
     # No cells were added to some other notebook.
     assert response.run_ui_command.await_count == 1
 
@@ -76,7 +85,7 @@ def test_create_new_python_file_tool_reports_failure(ui_result):
     text = asyncio.run(
         toolsets.create_new_python_file._tool_function(code="x = 1", response=response)
     )
-    assert text.startswith("Error: could not create the file")
+    _assert_tool_failure(text, "Error: could not create the file", ui_result)
 
 
 def test_create_new_python_file_tool_reports_path():
@@ -104,8 +113,30 @@ def test_chat_commands_report_failure(command, expected, ui_result):
     text = _streamed_text(response)
     assert text.startswith(expected)
     if isinstance(ui_result, str) and ui_result.startswith("Error"):
-        assert ui_result in text
+        assert f"`{ui_result}`" in text
+    else:
+        assert text == f"{expected}."
     response.finish.assert_called_once()
     # Nothing is generated or added once creation has failed.
     participant.generate_code_cell.assert_not_awaited()
     assert response.run_ui_command.await_count == 1
+
+
+def test_chat_command_detail_cannot_render_as_markdown():
+    participant = BaseChatParticipant()
+    detail = "Error executing command: kernel `*x*` [y](z) not found"
+    response = _response(detail)
+
+    asyncio.run(
+        participant.handle_ask_mode_chat_request(_request("newNotebook"), response)
+    )
+
+    assert _streamed_text(response) == f"Could not create the notebook: ``{detail}``"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [("a*b*", "`a*b*`"), ("a`b", "``a`b``"), ("`a", "`` `a ``")],
+)
+def test_markdown_code_span(text, expected):
+    assert markdown_code_span(text) == expected
