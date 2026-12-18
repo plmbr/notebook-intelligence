@@ -1472,10 +1472,12 @@ function SidebarComponent(props: any) {
   const workspaceFilesLoadingRef = useRef(false);
   const workspaceScanGenerationRef = useRef(0);
   // Path of the notebook the current agent task works on: the one active
-  // when it started, or one it created, followed through renames. Threaded
-  // into every notebook-targeted RunUICommand (cell edits, save, rename) so
-  // tools keep targeting the right notebook after the user switches tabs
-  // mid-task (#252, #567). Cleared / reset on every new chat submission.
+  // when it started until the task creates a notebook, which then becomes
+  // the target for all later notebook tools; followed through renames.
+  // Threaded into every notebook-targeted RunUICommand (cell edits, run,
+  // save, rename) so tools keep targeting the right notebook after the user
+  // switches tabs mid-task (#252, #567). Cleared / reset on every new chat
+  // submission.
   const taskTargetNotebookPathRef = useRef<string | null>(null);
 
   // Progress-feedback state for the "Generating" indicator.

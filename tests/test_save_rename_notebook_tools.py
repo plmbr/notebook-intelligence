@@ -1,4 +1,4 @@
-"""Issue #567: save and rename act on the request's notebook and report failures."""
+"""Issue #567: create, save and rename tools target the request's notebook and report failures."""
 
 import asyncio
 import re
@@ -29,6 +29,29 @@ def _claude(monkeypatch, tool, ui_result, args):
     monkeypatch.setattr(claude, "get_current_request", lambda: None)
     result = asyncio.run(tool.handler(args))
     return result["content"][0]["text"], result.get("is_error", False), response
+
+
+def test_create_new_notebook_reports_path(monkeypatch):
+    text, _ = _agent(toolsets.create_new_notebook, {"path": "Untitled1.ipynb"})
+    assert text.startswith("Created new notebook at Untitled1.ipynb.")
+    # The model is told where its later notebook tools go.
+    assert "act on this notebook" in text
+
+    text, is_error, _ = _claude(
+        monkeypatch, claude.create_new_notebook, {"path": "Untitled1.ipynb"}, {}
+    )
+    assert not is_error
+    assert "act on this notebook" in text
+
+
+@pytest.mark.parametrize("ui_result", ["void", "Error executing command: boom", None])
+def test_create_new_notebook_reports_failure(monkeypatch, ui_result):
+    text, _ = _agent(toolsets.create_new_notebook, ui_result)
+    assert text.startswith("Error: could not create the notebook")
+
+    text, is_error, _ = _claude(monkeypatch, claude.create_new_notebook, ui_result, {})
+    assert is_error
+    assert text.startswith("Error: could not create the notebook")
 
 
 def test_save_runs_the_targeted_command(monkeypatch):

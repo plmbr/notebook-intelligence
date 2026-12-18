@@ -54,10 +54,10 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
 
 /**
  * The task-target path after `commandId` ran with `args` and answered
- * `result`. A notebook the request created becomes the target, as the front
- * tab it opens in was before save and rename were targeted. A successful
- * rename of the target moves it to the new name, so later edits in the
- * request keep finding it.
+ * `result`. A notebook the request created becomes the target for every
+ * later notebook tool in the request (cell edits, run, save, rename), as
+ * the create tool's result tells the model. A successful rename of the
+ * target moves it to the new name, so later edits keep finding it.
  */
 export function taskTargetPathAfterCommand(
   commandId: string,
