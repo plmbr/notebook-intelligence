@@ -2,6 +2,7 @@
 instead of ending the turn."""
 
 import asyncio
+import contextlib
 from unittest.mock import Mock
 
 import pytest
@@ -60,11 +61,12 @@ def _completion(message):
     return {"choices": [{"message": message}]}
 
 
-def _run(tools, tool_calls):
+def _run(tools, tool_calls, completions=None):
     calls.clear()
     chat_model = Mock()
     chat_model.completions = Mock(
-        side_effect=[
+        side_effect=completions
+        or [
             _completion({"role": "assistant", "content": "", "tool_calls": tool_calls}),
             _completion({"role": "assistant", "content": "done"}),
         ]
@@ -102,24 +104,135 @@ def test_missing_argument_is_returned_to_the_model():
     response.finish.assert_called_once()
 
 
-def test_later_tool_calls_still_run_after_an_error():
+def test_later_tool_calls_in_the_round_are_skipped_after_an_error():
     chat_model, _ = _run(
         [run_cell],
         [
             _tool_call("c1", "run_cell", "{}"),
             _tool_call("c2", "run_cell", '{"cell_index": 3}'),
+            _tool_call("c3", "run_cell", '{"cell_index": 4}'),
         ],
     )
 
     results = _tool_results(chat_model)
-    assert [r["tool_call_id"] for r in results] == ["c1", "c2"]
+    assert [r["tool_call_id"] for r in results] == ["c1", "c2", "c3"]
     assert results[0]["content"].startswith("Error: TypeError: ")
-    assert results[1]["content"] == "ran cell 3"
-    assert calls == [3]
+    assert results[1]["content"] == api.SKIPPED_TOOL_CALL_RESULT
+    assert results[2]["content"] == api.SKIPPED_TOOL_CALL_RESULT
+    assert calls == []
+    assert chat_model.completions.call_count == 2
+
+
+def test_calls_before_the_error_still_run():
+    chat_model, _ = _run(
+        [run_cell],
+        [
+            _tool_call("c1", "run_cell", '{"cell_index": 1}'),
+            _tool_call("c2", "run_cell", "{}"),
+        ],
+    )
+
+    results = _tool_results(chat_model)
+    assert results[0]["content"] == "ran cell 1"
+    assert results[1]["content"].startswith("Error: TypeError: ")
+    assert calls == [1]
+
+
+def _bad_call(n):
+    return _completion(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_tool_call(f"c{n}", "run_cell", "{}")],
+        }
+    )
+
+
+def test_a_tool_that_keeps_failing_ends_the_turn():
+    completions = [_bad_call(n) for n in range(10)]
+    chat_model, response = _run([run_cell], None, completions=completions)
+
+    assert chat_model.completions.call_count == api.MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS
+    assert "kept failing" in _streamed_text(response)
+    assert "run_cell" in _streamed_text(response)
+    response.finish.assert_called_once()
+
+
+def test_a_successful_round_resets_the_failure_count():
+    good = _completion(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_tool_call("ok", "run_cell", '{"cell_index": 0}')],
+        }
+    )
+    completions = [
+        _bad_call(1),
+        _bad_call(2),
+        good,
+        _bad_call(3),
+        _bad_call(4),
+        _completion({"role": "assistant", "content": "done"}),
+    ]
+    chat_model, response = _run([run_cell], None, completions=completions)
+
+    assert chat_model.completions.call_count == 6
+    assert "kept failing" not in _streamed_text(response)
+    response.finish.assert_called_once()
+
+
+def test_long_error_text_is_truncated():
+    tool = _raising_tool(RuntimeError("x" * 10000))
+
+    chat_model, _ = _run([tool], [_tool_call("c1", "save_notebook", "{}")])
+
+    [result] = _tool_results(chat_model)
+    assert result["content"].endswith(" ... [truncated]")
+    assert len(result["content"]) == api.MAX_TOOL_ERROR_CHARS + len(" ... [truncated]")
+
+
+class _Turn:
+    def __init__(self, fail_on_close=False):
+        self.fail_on_close = fail_on_close
+        self.span_errors = []
+
+    @contextlib.contextmanager
+    def span(self, name, **attrs):
+        try:
+            yield
+        except BaseException as error:
+            self.span_errors.append(error)
+            raise
+        if self.fail_on_close:
+            raise RuntimeError("span close failed")
+
+
+def test_tool_error_marks_its_span_failed(monkeypatch):
+    turn = _Turn()
+    monkeypatch.setattr(api.perf, "get_turn", lambda message_id: turn)
+
+    chat_model, _ = _run([run_cell], [_tool_call("c1", "run_cell", "{}")])
+
+    assert len(turn.span_errors) == 1
+    assert _tool_results(chat_model)[0]["content"].startswith("Error: TypeError: ")
+
+
+def test_a_span_error_is_not_reported_as_a_tool_failure(monkeypatch):
+    monkeypatch.setattr(
+        api.perf, "get_turn", lambda message_id: _Turn(fail_on_close=True)
+    )
+
+    chat_model, response = _run(
+        [run_cell], [_tool_call("c1", "run_cell", '{"cell_index": 0}')]
+    )
+
+    assert chat_model.completions.call_count == 1
+    assert "Oops" in _streamed_text(response)
 
 
 def test_error_text_is_redacted(monkeypatch):
-    secret = "sk-test-0123456789abcdefghij"
+    # No known credential prefix, so only the env-var pass can catch it.
+    secret = "q7Zt0pLm4XvB9nKs2RwY8cHd"
     monkeypatch.setenv("NBI_TEST_API_KEY", secret)
     tool = _raising_tool(RuntimeError(f"auth failed for {secret}"))
 
