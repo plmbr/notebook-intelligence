@@ -1692,7 +1692,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       execute: async args => {
         const np = resolveTargetNotebook(args);
         if (!np) {
-          return 'Cannot rename non notebook files';
+          return 'Error: could not find the notebook to rename.';
         }
         const oldPath = np.context.path;
         const newPath = renamedNotebookPath(oldPath, args.newName as string);
@@ -2109,16 +2109,16 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       }
     });
 
-    // Resolve the notebook a cell-targeting command should operate on.
+    // Resolve the notebook a cell, save or rename command should operate on.
     //
     // When the chat sidebar dispatches a RunUICommand on behalf of the
-    // agent it injects `notebookPath` — the notebook that was active at
-    // chat-request time. We look that one up via the doc manager so the
-    // command keeps targeting the right notebook even after the user
-    // switches tabs mid-task. If a `notebookPath` was supplied but no
-    // longer resolves (target tab was closed, or the notebook was
-    // renamed), we *do not* silently fall through to `currentWidget` —
-    // that would let the agent mutate a different notebook than it
+    // agent it injects `notebookPath`: the notebook the request is working
+    // on (see NOTEBOOK_TARGETED_COMMAND_IDS). We look that one up via the
+    // doc manager so the command keeps targeting the right notebook even
+    // after the user switches tabs mid-task. If a `notebookPath` was
+    // supplied but no longer resolves (target tab was closed, or the
+    // notebook was renamed outside the request), we *do not* silently fall
+    // through to `currentWidget`, since that would let the agent mutate a different notebook than it
     // believed it was operating on. Surface the error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no

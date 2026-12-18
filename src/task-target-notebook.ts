@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { CommandIDs } from './command-ids';
 
-// Cell-targeting commands accept an optional `notebookPath` to bypass
+// Cell, save and rename commands accept an optional `notebookPath` to bypass
 // `app.shell.currentWidget`. When the agent runs a task and the user
 // switches tabs mid-run, the previously-active notebook is no longer the
 // focused widget; the chat sidebar injects the captured task-target path
@@ -54,8 +54,10 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
 
 /**
  * The task-target path after `commandId` ran with `args` and answered
- * `result`. A successful rename of the target notebook moves the target to
- * the new name, so later edits in the request keep finding it.
+ * `result`. A notebook the request created becomes the target, as the front
+ * tab it opens in was before save and rename were targeted. A successful
+ * rename of the target moves it to the new name, so later edits in the
+ * request keep finding it.
  */
 export function taskTargetPathAfterCommand(
   commandId: string,
@@ -63,6 +65,13 @@ export function taskTargetPathAfterCommand(
   result: unknown,
   taskTargetPath: string | null
 ): string | null {
+  if (commandId === CommandIDs.createNewNotebook) {
+    const createdPath = (result as { path?: unknown } | null | undefined)?.path;
+    if (typeof createdPath === 'string' && createdPath.endsWith('.ipynb')) {
+      return createdPath;
+    }
+    return taskTargetPath;
+  }
   if (
     commandId === CommandIDs.renameNotebook &&
     result === RENAME_NOTEBOOK_SUCCESS &&

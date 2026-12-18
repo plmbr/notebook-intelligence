@@ -154,6 +154,61 @@ describe('save and rename follow the task target (#567)', () => {
     ).toBe('a.ipynb');
   });
 
+  // Before #567, save and rename hit the front tab, which a created notebook
+  // opens in; the target has to follow the creation to keep that working.
+  const CREATE = CommandIDs.createNewNotebook;
+
+  it('saves a notebook the request created, not the one it started in', () => {
+    const target = taskTargetPathAfterCommand(
+      CREATE,
+      {},
+      { path: 'work/Untitled1.ipynb' },
+      'a.ipynb'
+    );
+    expect(target).toBe('work/Untitled1.ipynb');
+    expect(injectTaskTargetNotebook(SAVE, {}, target)).toEqual({
+      notebookPath: 'work/Untitled1.ipynb'
+    });
+  });
+
+  it('renames a notebook the request created, then follows the rename', () => {
+    let target = taskTargetPathAfterCommand(
+      CREATE,
+      {},
+      { path: 'work/Untitled1.ipynb' },
+      'a.ipynb'
+    );
+    const renameArgs = injectTaskTargetNotebook(
+      RENAME,
+      { newName: 'analysis' },
+      target
+    );
+    expect(renameArgs).toEqual({
+      newName: 'analysis',
+      notebookPath: 'work/Untitled1.ipynb'
+    });
+    target = taskTargetPathAfterCommand(
+      RENAME,
+      renameArgs,
+      RENAME_NOTEBOOK_SUCCESS,
+      target
+    );
+    expect(target).toBe('work/analysis.ipynb');
+    expect(injectTaskTargetNotebook(SAVE, {}, target)).toEqual({
+      notebookPath: 'work/analysis.ipynb'
+    });
+  });
+
+  it.each([
+    ['an error string', 'Error executing command: boom'],
+    ['no result', 'void'],
+    ['a result without a path', {}]
+  ])('keeps the target when creation returned %s', (_label, result) => {
+    expect(taskTargetPathAfterCommand(CREATE, {}, result, 'a.ipynb')).toBe(
+      'a.ipynb'
+    );
+  });
+
   it('keeps the target for other commands and when there is none', () => {
     const args = { newName: 'x', notebookPath: 'a.ipynb' };
     expect(

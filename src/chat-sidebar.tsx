@@ -1471,10 +1471,11 @@ function SidebarComponent(props: any) {
   // walk can't land stale results on a reopened picker.
   const workspaceFilesLoadingRef = useRef(false);
   const workspaceScanGenerationRef = useRef(0);
-  // Path of the notebook that was active when the current agent task
-  // started. Threaded into every notebook-cell RunUICommand so tools keep
-  // targeting the right notebook after the user switches tabs mid-task
-  // (issue #252). Cleared / reset on every new chat submission.
+  // Path of the notebook the current agent task works on: the one active
+  // when it started, or one it created, followed through renames. Threaded
+  // into every notebook-targeted RunUICommand (cell edits, save, rename) so
+  // tools keep targeting the right notebook after the user switches tabs
+  // mid-task (#252, #567). Cleared / reset on every new chat submission.
   const taskTargetNotebookPathRef = useRef<string | null>(null);
 
   // Progress-feedback state for the "Generating" indicator.
@@ -3149,9 +3150,9 @@ function SidebarComponent(props: any) {
     registerInFlightTurn(inFlightMessageIds.current, turnMessageId);
 
     const activeDocInfo: IActiveDocumentInfo = props.getActiveDocumentInfo();
-    // Snapshot the active notebook so cell-targeting tools the agent fires
-    // later in this run keep hitting the right notebook even after the
-    // user switches tabs (issue #252). Non-notebook contexts clear the
+    // Snapshot the active notebook so notebook tools (cell edits, save,
+    // rename) the agent fires later in this run keep hitting the right
+    // notebook even after the user switches tabs (#252, #567). Non-notebook contexts clear the
     // ref so a stale path from a previous run doesn't bleed through.
     taskTargetNotebookPathRef.current = activeDocInfo?.filePath?.endsWith(
       '.ipynb'

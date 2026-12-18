@@ -31,7 +31,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2196,7 +2196,10 @@ async def rename_notebook(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': args['new_name']})
-    return tool_text_response(ui_cmd_response)
+    if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
+        return tool_text_response(ui_cmd_response)
+    error = notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") or str(ui_cmd_response).startswith("Error") else f"Error: {ui_cmd_response}"
+    return tool_text_response(error, is_error=True)
 
 @tool("add-markdown-cell", "Adds a markdown cell to the notebook.", {"source": str})
 async def add_markdown_cell(args) -> str:
@@ -2355,9 +2358,9 @@ async def run_cell(args) -> str:
 
     return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
 
-@tool("save-notebook", "Saves the changes in active notebook to disk.", {})
+@tool("save-notebook", "Saves the changes in the notebook this request is working on to disk.", {})
 async def save_notebook(args) -> str:
-    """Save the changes in active notebook to disk.
+    """Save the changes in the notebook this request is working on to disk.
     """
     response: ChatResponse = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})

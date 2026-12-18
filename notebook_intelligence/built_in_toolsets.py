@@ -14,6 +14,7 @@ import os
 import fnmatch
 
 from notebook_intelligence.util import (
+    RENAME_NOTEBOOK_SUCCESS,
     SAVE_NOTEBOOK_SUCCESS,
     get_jupyter_root_dir,
     notebook_unavailable_error,
@@ -310,7 +311,9 @@ async def rename_notebook(new_name: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': new_name})
-    return str(ui_cmd_response)
+    if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") or str(ui_cmd_response).startswith("Error") else f"Error: {ui_cmd_response}"
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -452,7 +455,7 @@ async def run_cell(cell_index: int, **args) -> str:
 @nbapi.auto_approve
 @nbapi.tool
 async def save_notebook(**args) -> str:
-    """Save the changes in active notebook to disk.
+    """Save the changes in the notebook this request is working on to disk.
     """
     response: ChatResponse = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
