@@ -126,9 +126,9 @@ import {
   getTokenCount,
   getWholeNotebookContent,
   isSelectionEmpty,
-  markdownToComment,
-  waitForDuration
+  markdownToComment
 } from './utils';
+import { pollUntil } from './poll-until';
 import { cellOutputAsContextBundle } from './cell-output-bundle';
 import { claimMCPTempFileName } from './mcp-config-temp-file';
 import { saveMCPConfig } from './mcp-config-save';
@@ -1119,35 +1119,28 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     ): Promise<boolean> => {
       const isNotebook = filePath.endsWith('.ipynb');
 
-      return new Promise<boolean>((resolve, reject) => {
-        const checkIfActive = () => {
+      return pollUntil(
+        () => {
           const activeFilePath =
             ActiveDocumentWatcher.activeDocumentInfo.filePath;
           const filePathToCheck = filePath;
           const currentWidget = app.shell.currentWidget;
-          if (
+          return Boolean(
             activeFilePath === filePathToCheck &&
-            ((isNotebook &&
-              currentWidget instanceof NotebookPanel &&
-              currentWidget.content.activeCell &&
-              currentWidget.content.activeCell.node.contains(
-                document.activeElement
-              )) ||
-              (!isNotebook &&
-                currentWidget instanceof FileEditorWidget &&
-                currentWidget.content.editor.hasFocus()))
-          ) {
-            resolve(true);
-          } else {
-            setTimeout(checkIfActive, 200);
-          }
-        };
-        checkIfActive();
-
-        waitForDuration(10000).then(() => {
-          resolve(false);
-        });
-      });
+              ((isNotebook &&
+                currentWidget instanceof NotebookPanel &&
+                currentWidget.content.activeCell &&
+                currentWidget.content.activeCell.node.contains(
+                  document.activeElement
+                )) ||
+                (!isNotebook &&
+                  currentWidget instanceof FileEditorWidget &&
+                  currentWidget.content.editor.hasFocus()))
+          );
+        },
+        200,
+        10000
+      );
     };
 
     const panel = new Panel();
