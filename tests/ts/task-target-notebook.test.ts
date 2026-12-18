@@ -3,7 +3,10 @@
 import { CommandIDs } from '../../src/command-ids';
 import {
   NOTEBOOK_TARGETED_COMMAND_IDS,
-  injectTaskTargetNotebook
+  RENAME_NOTEBOOK_SUCCESS,
+  injectTaskTargetNotebook,
+  renamedNotebookPath,
+  taskTargetPathAfterCommand
 } from '../../src/task-target-notebook';
 
 const RUN_CELL = CommandIDs.runCellAtIndex;
@@ -95,5 +98,138 @@ describe('NOTEBOOK_TARGETED_COMMAND_IDS', () => {
     expect(
       NOTEBOOK_TARGETED_COMMAND_IDS.has(CommandIDs.runCommandInTerminal)
     ).toBe(false);
+  });
+});
+
+describe('save and rename follow the task target (#567)', () => {
+  const RENAME = CommandIDs.renameNotebook;
+  const SAVE = CommandIDs.saveNotebook;
+
+  it('targets save and rename at the notebook the request started in', () => {
+    expect(injectTaskTargetNotebook(SAVE, {}, 'a.ipynb')).toEqual({
+      notebookPath: 'a.ipynb'
+    });
+    expect(
+      injectTaskTargetNotebook(RENAME, { newName: 'x' }, 'a.ipynb')
+    ).toEqual({ newName: 'x', notebookPath: 'a.ipynb' });
+  });
+
+  it('moves the target when its notebook is renamed', () => {
+    const args = injectTaskTargetNotebook(
+      RENAME,
+      { newName: 'analysis' },
+      'work/a.ipynb'
+    );
+    expect(
+      taskTargetPathAfterCommand(
+        RENAME,
+        args,
+        RENAME_NOTEBOOK_SUCCESS,
+        'work/a.ipynb'
+      )
+    ).toBe('work/analysis.ipynb');
+  });
+
+  it('keeps the target when the rename fails', () => {
+    const args = { newName: '../x', notebookPath: 'a.ipynb' };
+    expect(
+      taskTargetPathAfterCommand(
+        RENAME,
+        args,
+        'Failed to rename notebook. New path is outside the old parent directory',
+        'a.ipynb'
+      )
+    ).toBe('a.ipynb');
+  });
+
+  it('keeps the target when another notebook is renamed', () => {
+    const args = { newName: 'x', notebookPath: 'other.ipynb' };
+    expect(
+      taskTargetPathAfterCommand(
+        RENAME,
+        args,
+        RENAME_NOTEBOOK_SUCCESS,
+        'a.ipynb'
+      )
+    ).toBe('a.ipynb');
+  });
+
+  // Before #567, save and rename hit the front tab, which a created notebook
+  // opens in; the target has to follow the creation to keep that working.
+  const CREATE = CommandIDs.createNewNotebook;
+
+  it('saves a notebook the request created, not the one it started in', () => {
+    const target = taskTargetPathAfterCommand(
+      CREATE,
+      {},
+      { path: 'work/Untitled1.ipynb' },
+      'a.ipynb'
+    );
+    expect(target).toBe('work/Untitled1.ipynb');
+    expect(injectTaskTargetNotebook(SAVE, {}, target)).toEqual({
+      notebookPath: 'work/Untitled1.ipynb'
+    });
+  });
+
+  it('renames a notebook the request created, then follows the rename', () => {
+    let target = taskTargetPathAfterCommand(
+      CREATE,
+      {},
+      { path: 'work/Untitled1.ipynb' },
+      'a.ipynb'
+    );
+    const renameArgs = injectTaskTargetNotebook(
+      RENAME,
+      { newName: 'analysis' },
+      target
+    );
+    expect(renameArgs).toEqual({
+      newName: 'analysis',
+      notebookPath: 'work/Untitled1.ipynb'
+    });
+    target = taskTargetPathAfterCommand(
+      RENAME,
+      renameArgs,
+      RENAME_NOTEBOOK_SUCCESS,
+      target
+    );
+    expect(target).toBe('work/analysis.ipynb');
+    expect(injectTaskTargetNotebook(SAVE, {}, target)).toEqual({
+      notebookPath: 'work/analysis.ipynb'
+    });
+  });
+
+  it.each([
+    ['an error string', 'Error executing command: boom'],
+    ['no result', 'void'],
+    ['a result without a path', {}]
+  ])('keeps the target when creation returned %s', (_label, result) => {
+    expect(taskTargetPathAfterCommand(CREATE, {}, result, 'a.ipynb')).toBe(
+      'a.ipynb'
+    );
+  });
+
+  it('keeps the target for other commands and when there is none', () => {
+    const args = { newName: 'x', notebookPath: 'a.ipynb' };
+    expect(
+      taskTargetPathAfterCommand(SAVE, args, 'Saved the notebook', 'a.ipynb')
+    ).toBe('a.ipynb');
+    expect(
+      taskTargetPathAfterCommand(
+        RENAME,
+        { newName: 'x' },
+        RENAME_NOTEBOOK_SUCCESS,
+        null
+      )
+    ).toBeNull();
+  });
+});
+
+describe('renamedNotebookPath', () => {
+  it('keeps the parent directory and adds the extension', () => {
+    expect(renamedNotebookPath('work/Untitled.ipynb', 'analysis')).toBe(
+      'work/analysis.ipynb'
+    );
+    expect(renamedNotebookPath('Untitled.ipynb', 'x.ipynb')).toBe('x.ipynb');
   });
 });

@@ -32,6 +32,10 @@ import {
 } from '@codemirror/view';
 
 import { CodeCell } from '@jupyterlab/cells';
+import {
+  RENAME_NOTEBOOK_SUCCESS,
+  renamedNotebookPath
+} from './task-target-notebook';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -1686,28 +1690,47 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
 
     app.commands.addCommand(CommandIDs.renameNotebook, {
       execute: async args => {
-        const activeWidget = app.shell.currentWidget;
-        if (activeWidget instanceof NotebookPanel) {
-          const oldPath = activeWidget.context.path;
-          const oldParentPath = path.dirname(oldPath);
-          let newPath = path.join(oldParentPath, args.newName as string);
-          if (path.extname(newPath) !== '.ipynb') {
-            newPath += '.ipynb';
-          }
-
-          if (path.dirname(newPath) !== oldParentPath) {
-            return 'Failed to rename notebook. New path is outside the old parent directory';
-          }
-
-          try {
-            await app.serviceManager.contents.rename(oldPath, newPath);
-            return 'Successfully renamed notebook';
-          } catch (error) {
-            return `Failed to rename notebook: ${error}`;
-          }
-        } else {
-          return 'Cannot rename non notebook files';
+        const np = resolveTargetNotebook(args);
+        if (!np) {
+          return 'Error: could not find the notebook to rename.';
         }
+        const oldPath = np.context.path;
+        const newPath = renamedNotebookPath(oldPath, args.newName as string);
+
+        if (path.dirname(newPath) !== path.dirname(oldPath)) {
+          return 'Failed to rename notebook. New path is outside the old parent directory';
+        }
+
+        try {
+          await app.serviceManager.contents.rename(oldPath, newPath);
+          return RENAME_NOTEBOOK_SUCCESS;
+        } catch (error) {
+          return `Failed to rename notebook: ${error}`;
+        }
+      }
+    });
+
+    app.commands.addCommand(CommandIDs.saveNotebook, {
+      execute: async args => {
+        const np = resolveTargetNotebook(args);
+        if (!np) {
+          return 'Error: could not find the notebook to save.';
+        }
+        try {
+          await np.context.save();
+        } catch (error) {
+          return `Error: failed to save the notebook: ${error}`;
+        }
+        try {
+          // docmanager:save, which this replaces, also checkpoints.
+          await np.context.createCheckpoint();
+        } catch (error) {
+          console.warn(
+            'NBI: saved the notebook but could not checkpoint',
+            error
+          );
+        }
+        return 'Saved the notebook';
       }
     });
 
@@ -2086,16 +2109,16 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       }
     });
 
-    // Resolve the notebook a cell-targeting command should operate on.
+    // Resolve the notebook a cell, save or rename command should operate on.
     //
     // When the chat sidebar dispatches a RunUICommand on behalf of the
-    // agent it injects `notebookPath` — the notebook that was active at
-    // chat-request time. We look that one up via the doc manager so the
-    // command keeps targeting the right notebook even after the user
-    // switches tabs mid-task. If a `notebookPath` was supplied but no
-    // longer resolves (target tab was closed, or the notebook was
-    // renamed), we *do not* silently fall through to `currentWidget` —
-    // that would let the agent mutate a different notebook than it
+    // agent it injects `notebookPath`: the notebook the request is working
+    // on (see NOTEBOOK_TARGETED_COMMAND_IDS). We look that one up via the
+    // doc manager so the command keeps targeting the right notebook even
+    // after the user switches tabs mid-task. If a `notebookPath` was
+    // supplied but no longer resolves (target tab was closed, or the
+    // notebook was renamed outside the request), we *do not* silently fall
+    // through to `currentWidget`, since that would let the agent mutate a different notebook than it
     // believed it was operating on. Surface the error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no
