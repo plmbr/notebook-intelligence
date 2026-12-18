@@ -16,6 +16,7 @@ For each release we list user-facing changes grouped as **Added**, **Changed**, 
 
 ### Fixed
 
+- **UI command results of `0`, `''` and `false` reach the server unchanged** (#562). The chat sidebar used to send them back as `"void"`, so a notebook with no cells, a cell with no text output, and a missing notebook looked the same to the model. Only `undefined` and `null` still become `"void"`. Third-party participants that call `run_ui_command` and compared the result with `"void"` should also handle these values.
 - **Chat Markdown images no longer load automatically** (#533). Images in user, model, and tool Markdown now display a visible, translatable blocked-image notice, preserving safe image descriptions. Both local and remote image URLs are blocked to prevent requests that could disclose chat context without a click. Links containing images become non-clickable content so the notice cannot act as a load-image link. Dedicated image results still render; notebook Markdown cells use a separate renderer. See [Chat Markdown images](docs/admin-guide.md#chat-markdown-images).
 
 ## [6.3.0] - 2026-10-28
