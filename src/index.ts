@@ -2325,6 +2325,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             setMode: setMode
               ? (mode, focus) => setMode.call(notebook, mode, { focus })
               : undefined,
+            cellCount: () => notebook.widgets.length,
             isMarkdownCell: index =>
               notebook.widgets[index]?.model.type === 'markdown',
             editorHasFocus: () =>
@@ -2332,16 +2333,23 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
                 document.activeElement
               ) === true,
             isCurrentWidget: () => app.shell.currentWidget === np,
-            scrollToCell: index => {
-              notebook.scrollToItem(index, 'smart').catch(() => undefined);
+            scrollOffset: () => notebook.outerNode.scrollTop,
+            restoreView: async (offset, index) => {
+              // `scrollTo` updates the windowed list's own offset at once,
+              // which the `scrollToItem` after it measures from.
+              notebook.scrollTo(offset);
+              await notebook
+                .scrollToItem(index, 'smart')
+                .catch(() => undefined);
+              // Let the run's handler, waiting on the same scroll, go first.
+              await new Promise(resolve => setTimeout(resolve, 0));
             },
             focusedElement: () => document.activeElement,
             restoreFocus: element => {
               if (element instanceof HTMLElement && element.isConnected) {
                 element.focus({ preventScroll: true });
               }
-            },
-            settled: () => new Promise(resolve => setTimeout(resolve, 0))
+            }
           }
         );
       }
