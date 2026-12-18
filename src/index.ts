@@ -2314,9 +2314,11 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         // is on while the agent is running.
         const actions = NotebookActions as Partial<typeof NotebookActions> &
           Pick<typeof NotebookActions, 'run'>;
-        return runSingleCell<Notebook, Cell>(
+        const cellIndex = args.cellIndex as number;
+        const targetCell = np.content.widgets[cellIndex];
+        const result = await runSingleCell<Notebook, Cell>(
           np.content,
-          args.cellIndex as number,
+          cellIndex,
           {
             runCells: actions.runCells
               ? (notebook, cells) =>
@@ -2338,6 +2340,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             }
           }
         );
+        // runCells leaves the active cell alone, so JupyterLab scrolls back
+        // to the user's cell; bring the one the agent ran into view, as the
+        // old activeCellIndex-based run did.
+        if (!np.isDisposed && !targetCell.isDisposed) {
+          void np.content.scrollToCell(targetCell, 'smart');
+        }
+        return result;
       }
     });
 
