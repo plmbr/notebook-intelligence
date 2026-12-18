@@ -415,6 +415,8 @@ async def delete_cell(cell_index: int, **args) -> str:
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": cell_index})
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return ui_cmd_response
 
     return f"Deleted the cell at index: {cell_index}"
 
