@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import re
 from typing import Any, Iterable, Optional
+from urllib.parse import urlparse
 
 
 SECRET_MASK = "********"
@@ -499,7 +500,11 @@ def _domain_like(host: str) -> bool:
     parts = host.split(".")
     if len(parts) < 2 or not all(parts):
         return False
-    return not parts[-1].isdigit()
+    tld = parts[-1]
+    if tld.isdigit():
+        return False
+    # Reject base64-ish tokens (``jwt.header.payload``) that are not DNS names.
+    return 2 <= len(tld) <= 63 and tld.isalpha()
 
 
 def _bare_hostname(value: str) -> bool:
@@ -533,6 +538,20 @@ def _address_like(value: Any) -> bool:
     return _bare_hostname(value)
 
 
+def _destination_env_value(value: Any) -> Any:
+    """Normalize URL-with-password values so a password rotation on the same
+    host does not look like a destination move."""
+    if not isinstance(value, str) or not _URL_WITH_PASSWORD.match(value):
+        return value
+    parsed = urlparse(value)
+    host = parsed.hostname or ""
+    if parsed.port is not None:
+        netloc = f"{host}:{parsed.port}"
+    else:
+        netloc = host
+    return f"{parsed.scheme}://{netloc}{parsed.path or ''}"
+
+
 def _env_for_destination(
     server: dict, stored_env: dict, skip_keys: Iterable[str] = ()
 ) -> dict:
@@ -561,7 +580,7 @@ def _env_for_destination(
             if value is None:
                 continue
         if not _is_credential(key, value) or _address_like(value):
-            result[key] = value
+            result[key] = _destination_env_value(value)
     return result
 
 
