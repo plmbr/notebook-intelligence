@@ -344,6 +344,19 @@ class TestMcpEditorMask:
         assert env["TOKEN_SERVER"] == "sk_live_new"
         assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
 
+    def test_a_hyphenated_value_on_a_routing_key_is_a_destination_change(self):
+        # Hyphenated host tokens (``corp-auth``, ``sk-live-abc``) match; only
+        # underscores are ruled out so API-key-shaped names stay out of the
+        # fingerprint when the value uses ``_``.
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["TOKEN_SERVER"] = "sk-live-old"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["TOKEN_SERVER"] = "sk-live-new"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
     @pytest.mark.parametrize(
         "proxy, edited",
         [

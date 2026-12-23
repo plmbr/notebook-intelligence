@@ -549,7 +549,11 @@ def _env_key_carries_routing(name: Any) -> bool:
 
 
 def _host_token(value: Any) -> bool:
-    """A short host-like token (``corp-auth``, ``redis``), not a URL or API key."""
+    """A short host-like token (``corp-auth``, ``redis``), not a URL or API key.
+
+    Values with ``_`` are excluded; hyphenated strings such as ``sk-live-abc`` on
+    a routing-named key still count as host tokens.
+    """
     if not isinstance(value, str) or not value.strip():
         return False
     value = value.strip()
