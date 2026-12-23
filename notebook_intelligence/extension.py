@@ -1569,7 +1569,12 @@ class MCPConfigFileHandler(APIHandler):
         except UnresolvedMaskError as exc:
             # A masked value with nothing saved behind it: refused, not saved.
             trans = i18n.request_bundle(self)
-            if exc.moved:
+            if exc.fringe:
+                message = trans.__(
+                    "Retype the full value; partial edits beside the mask are not allowed: %1.",
+                    ", ".join(exc.fringe),
+                )
+            elif exc.moved:
                 # The server now points somewhere else; its masks would carry
                 # the stored credential to the new destination.
                 message = trans.__(

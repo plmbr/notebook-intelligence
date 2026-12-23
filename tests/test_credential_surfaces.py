@@ -325,7 +325,49 @@ class TestMcpEditorMask:
         posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "hunter2*"
         with pytest.raises(UnresolvedMaskError) as caught:
             restore_masked_mcp_config(posted, stored)
-        assert "local.env.DB_PASSWORD" in caught.value.names
+        assert caught.value.fringe == ["local.env.DB_PASSWORD"]
+
+    def test_a_dotted_password_is_not_a_destination_change(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "Summer.2024"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "Winter.2025"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, stored)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["DB_PASSWORD"] == "Winter.2025"
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    def test_host_port_and_user_at_host_are_destination_changes(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "good:8443"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "evil:8443"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
+        stored["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = "user@oldproxy:3128"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = "user@evilproxy:3128"
+        with pytest.raises(UnresolvedMaskError):
+            restore_masked_mcp_config(posted, stored)
+
+    def test_an_exact_mask_with_nothing_stored_is_refused_not_saved(self):
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {"DATABASE_URL": "postgres://app:pw@db.example/main"},
+                }
+            }
+        }
+        posted = mask_mcp_config(config)
+        posted["mcpServers"]["renamed"] = posted["mcpServers"].pop("db")
+        assert posted["mcpServers"]["renamed"]["env"]["DATABASE_URL"] == SECRET_MASK
+        with pytest.raises(UnresolvedMaskError):
+            restore_masked_mcp_config(posted, config)
 
     def test_a_stored_server_that_is_not_a_dict_is_refused_cleanly(self):
         stored = {"mcpServers": {"remote": ["not", "a", "dict"]}}
@@ -498,6 +540,21 @@ class TestMcpConfigHandler:
         # 140 characters loses names, not the instruction.
         assert message.startswith("Enter the real value")
         assert message.index("renamed.headers.Authorization") < 80
+        assert not config.saved
+
+    def test_fringe_asterisks_use_their_own_save_message(self, config):
+        stored = json.loads(json.dumps(MCP))
+        stored["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "real-secret"
+        config.mcp = stored
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "N3wPass*"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        handler.set_status.assert_called_with(400)
+        message = json.loads(handler.finish.call_args[0][0])["message"]
+        assert message.startswith("Retype the full value")
+        assert "local.env.DB_PASSWORD" in message
         assert not config.saved
 
     def test_a_changed_proxy_is_a_400_and_nothing_is_saved(self, config):
