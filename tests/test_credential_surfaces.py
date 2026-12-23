@@ -457,6 +457,44 @@ class TestMcpEditorMask:
             "postgres://app:new-1@db.example/main"
         )
 
+    def test_a_url_password_rotation_on_the_same_host_is_not_a_destination_move(self):
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {
+                        "DATABASE_URL": "postgres://app:pw-old@db.example/main",
+                        "GITHUB_TOKEN": "ghp-db-secret-1",
+                    },
+                }
+            }
+        }
+        posted = mask_mcp_config(config)
+        posted["mcpServers"]["db"]["env"]["DATABASE_URL"] = (
+            f"{SECRET_MASK}postgres://app:pw-new@db.example/main"
+        )
+        restored = restore_masked_mcp_config(posted, config)
+        env = restored["mcpServers"]["db"]["env"]
+        assert env["DATABASE_URL"] == "postgres://app:pw-new@db.example/main"
+        assert env["GITHUB_TOKEN"] == "ghp-db-secret-1"
+
+    def test_a_jwt_like_password_is_not_treated_as_an_address(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["API_JWT"] = (
+            "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE2MDAwMH0.sig123"
+        )
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["API_JWT"] = (
+            "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE2MDAwMH0.newsig9"
+        )
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, stored)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["API_JWT"] == (
+            "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE2MDAwMH0.newsig9"
+        )
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
     def test_asterisks_beside_a_plain_stored_value_are_not_a_mask(self):
         posted = copy.deepcopy(MCP)
         posted["mcpServers"]["local"]["env"]["LOG_LEVEL"] = "***"
