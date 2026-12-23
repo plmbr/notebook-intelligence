@@ -301,6 +301,11 @@ _MCP_LOCATION_WORDS = frozenset(
     }
 )
 _MCP_PATH_VALUED_NAMES = frozenset({"GOOGLE_APPLICATION_CREDENTIALS"})
+# Last segment of an env name that often holds a host, including when the
+# name also matches the credential word list (``AUTH_SERVER``).
+_MCP_ROUTING_WORDS = frozenset(
+    {"SERVER", "REALM", "GATEWAY", "UPSTREAM", "PEER", "BROKER"}
+)
 _URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@")
 _BARE_HOST = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:/.*)?$"
@@ -538,6 +543,30 @@ def _address_like(value: Any) -> bool:
     return _bare_hostname(value)
 
 
+def _env_key_carries_routing(name: Any) -> bool:
+    words = _name_words(name)
+    return bool(words) and words[-1] in _MCP_ROUTING_WORDS
+
+
+def _host_token(value: Any) -> bool:
+    """A short host-like token (``corp-auth``, ``redis``), not a URL or API key."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    value = value.strip()
+    if "://" in value or "@" in value or "_" in value:
+        return False
+    token = value.split("/", 1)[0]
+    return bool(token) and len(token) <= 253 and bool(_BARE_HOST.match(token))
+
+
+def _env_entry_counts_for_destination(key: Any, value: Any) -> bool:
+    if not _is_credential(key, value):
+        return True
+    if _address_like(value):
+        return True
+    return _env_key_carries_routing(key) and _host_token(value)
+
+
 def _destination_env_value(value: Any) -> Any:
     """Normalize URL-with-password values so a password rotation on the same
     host does not look like a destination move."""
@@ -560,7 +589,8 @@ def _env_for_destination(
     Keys in ``skip_keys``, and keys left as an exact mask (``keep``), are
     omitted so a masked credential does not look like a destination change.
     Keys edited beside the mask (``typed``) are compared by their resolved text.
-    Plain credential tokens are skipped unless the value looks like an address.
+    Plain credential tokens are skipped unless the value looks like an address,
+    or the key names a routing slot and the value is a host token.
     """
     env = server.get("env")
     if not isinstance(env, dict):
@@ -579,7 +609,7 @@ def _env_for_destination(
             value = _typed_beside_mask(value)
             if value is None:
                 continue
-        if not _is_credential(key, value) or _address_like(value):
+        if _env_entry_counts_for_destination(key, value):
             result[key] = _destination_env_value(value)
     return result
 
@@ -606,9 +636,9 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     so the save is refused instead of persisting ``********`` as a
     credential, or sending a stored one somewhere new. That covers a mask
     with no stored value behind it (a renamed server, or a key added as the
-    mask) and a server whose ``url``, ``command``, ``args`` or address-bearing
-    ``env`` entries changed in the same save, an entry that holds an address
-    included.
+    mask) and a server whose ``url``, ``command``, ``args`` or routing-related
+    ``env`` entries changed in the same save (an address, a host token on a
+    routing-named key, or any plain env value) included.
 
     A mask edited in the text editor is read like the Settings keys are: a
     run of asterisks left of it keeps the stored value, and text typed beside

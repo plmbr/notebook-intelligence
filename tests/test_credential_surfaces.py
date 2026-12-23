@@ -299,6 +299,51 @@ class TestMcpEditorMask:
             restore_masked_mcp_config(posted, stored)
         assert caught.value.moved == ["local"]
 
+    def test_a_single_label_routing_host_under_a_credential_name_is_a_destination_change(
+        self,
+    ):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "corp-auth"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "evil"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
+    def test_a_password_on_a_non_routing_key_is_still_not_a_destination_change(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "corp-auth"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["DB_PASSWORD"] = "evil"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, stored)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["DB_PASSWORD"] == "evil"
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
+    @pytest.mark.parametrize("key", ["OAUTH_GATEWAY", "AUTH_REALM"])
+    def test_routing_suffix_keys_compare_a_single_label_host(self, key):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"][key] = "corp-auth"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"][key] = "evil"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, stored)
+        assert caught.value.moved == ["local"]
+
+    def test_a_token_like_value_on_a_routing_key_is_not_a_destination_change(self):
+        stored = copy.deepcopy(MCP)
+        stored["mcpServers"]["local"]["env"]["TOKEN_SERVER"] = "sk_live_old"
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["TOKEN_SERVER"] = "sk_live_new"
+        posted["mcpServers"]["local"]["env"]["GITHUB_TOKEN"] = SECRET_MASK
+        restored = restore_masked_mcp_config(posted, stored)
+        env = restored["mcpServers"]["local"]["env"]
+        assert env["TOKEN_SERVER"] == "sk_live_new"
+        assert env["GITHUB_TOKEN"] == "ghp-local-secret-1"
+
     @pytest.mark.parametrize(
         "proxy, edited",
         [
@@ -598,6 +643,21 @@ class TestMcpConfigHandler:
     def test_a_changed_proxy_is_a_400_and_nothing_is_saved(self, config):
         posted = mask_mcp_config(MCP)
         posted["mcpServers"]["local"]["env"]["HTTPS_PROXY"] = "http://proxy.example:3128"
+        handler = _handler()
+        handler.request.body = json.dumps(posted).encode()
+        ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
+        handler.set_status.assert_called_with(400)
+        message = json.loads(handler.finish.call_args[0][0])["message"]
+        assert message.startswith("Enter the masked values again")
+        assert "local" in message
+        assert not config.saved
+
+    def test_a_single_label_auth_server_change_is_a_400_and_nothing_is_saved(self, config):
+        stored = json.loads(json.dumps(MCP))
+        stored["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "corp-auth"
+        config.mcp = stored
+        posted = mask_mcp_config(stored)
+        posted["mcpServers"]["local"]["env"]["AUTH_SERVER"] = "evil"
         handler = _handler()
         handler.request.body = json.dumps(posted).encode()
         ext_module.MCPConfigFileHandler.post.__wrapped__(handler)
