@@ -63,11 +63,16 @@ dependencies = [
     # escalation through salt key reuse (GHSA-7hp6-4w63-5g45) on the same
     # reasoning: fixes landed in 1.100.4, 1.101.3, 1.102.2 and 1.103.1, so
     # 1.103.1 is the lowest floor that admits no unpatched release once the
-    # vulnerable 1.104.0rc1 pre-release is excluded. NBI imports
+    # vulnerable 1.104.0rc1 pre-release is excluded. 1.111.0 closes the JWT and
+    # SSO email fallback that signs in as another user (GHSA-w5h5-479w-p5hx),
+    # along with later proxy fixes such as the Enterprise master-key file read
+    # (GHSA-w4c7-34wj-hqm8) and the router_settings fallback
+    # (GHSA-wpm4-hgr2-xjwr); it has no backports, and it also puts the 1.104.0rc1
+    # pre-release out of range. NBI imports
     # litellm as a client library and does not expose the proxy server
     # endpoints, so none of these were reachable here, but the floor should not
     # hand a shared environment a version that carries them.
-    "litellm>=1.103.1,!=1.104.0rc1",
+    "litellm>=1.111.0",
     "openai",
     "ollama",
     # The official Anthropic MCP Python SDK. NBI used to import the ``fastmcp``
@@ -116,8 +121,10 @@ dependencies = [
     # 3.2.1 fixes the LINK_TITLE_RE ReDoS (CVE-2026-33079; the CVE-2026-33441
     # this comment used to cite was rejected as a duplicate of it). 3.3.0 adds
     # the PYSEC-2026-2210..2218/2652 fixes, and 3.3.3 the RecursionError on
-    # excessive emphasis markers (GHSA-6m44-fpc8-c3rq).
-    "mistune>=3.3.3",
+    # excessive emphasis markers (GHSA-6m44-fpc8-c3rq). 3.3.4 fixes three
+    # quadratic-time DoS issues (GHSA-ww7q-mxrj-5ffg, GHSA-phmp-hrw4-r36r,
+    # GHSA-qp42-r9j6-83g9).
+    "mistune>=3.3.4",
     # 0.0.27 adds the CVE-2026-42561 fix. 0.0.30 adds three: quadratic-time
     # querystring parsing on semicolon separators (GHSA-5rvq-cxj2-64vf) and two
     # parameter-smuggling issues (GHSA-6jv3-5f52-599m, GHSA-vffw-93wf-4j4q).
@@ -136,10 +143,14 @@ dependencies = [
     # which introduced the attribute but crashed subclasses that skip initialize()).
     # 6.6 fixes quadratic header line folding, chunked-body event loop
     # blocking and a RedirectHandler open redirect (GHSA-pcg2-g6cj-q92c,
-    # GHSA-r4j5-9xpp-3985, GHSA-pw9p-v7r6-gx4p). 6.6 requires Python 3.11 and
-    # there is no 6.5.x backport, so Python 3.10 keeps the 6.5.10 floor.
+    # GHSA-r4j5-9xpp-3985, GHSA-pw9p-v7r6-gx4p). 6.6.1 fixes an open redirect
+    # through triple-slash paths (GHSA-5cjw-f85j-cv6r), and 6.6.2 a quadratic
+    # regex in linkify, an OAuth 1.0a callback hijack and a streamed body resent
+    # on redirect (GHSA-f7gj-7hhr-3588, GHSA-qg25-9j46-q7p4, GHSA-hgp3-38vh-pv72).
+    # 6.6 requires Python 3.11 and there is no 6.5.x backport, so Python 3.10
+    # keeps the 6.5.10 floor.
     "tornado>=6.5.10; python_version < '3.11'",
-    "tornado>=6.6; python_version >= '3.11'",
+    "tornado>=6.6.2; python_version >= '3.11'",
     # starlette and pydantic-settings reach us via the mcp SDK, whose pins
     # don't force the fixed releases.
     "starlette>=1.3.1",  # PYSEC-2026-248 / PYSEC-2026-249
@@ -181,17 +192,39 @@ dependencies = [
     # trigger (e.g. GHSA-69hj-f68j-2879, GHSA-v4x8-3wr5-3wq8). 4.2.1 requires
     # Python 3.11, so 3.10 cannot reach it. There, 4.0.9 fixes the ReadWriteLock
     # symlink issue (GHSA-j8f7-rjxc-mr56), and skipping 4.1.0 avoids four more
-    # introduced in that release (e.g. GHSA-2g95-wg33-c5x2).
+    # introduced in that release (e.g. GHSA-2g95-wg33-c5x2). 4.3.0 fixes lock
+    # recovery and stall issues in 4.2.x (e.g. GHSA-fmp2-7mgr-gp5h,
+    # GHSA-c7vg-7rqj-fjhq) and also requires Python 3.11.
     "filelock>=4.0.9,!=4.1.0; python_version < '3.11'",
-    "filelock>=4.2.1; python_version >= '3.11'",
+    "filelock>=4.3.0; python_version >= '3.11'",
     # soupsieve reaches us via beautifulsoup4 (nbconvert, through
     # jupyter_server). 2.9 fixes a polynomial-time ReDoS in its selector
-    # parser (GHSA-gjv8-xp57-g29c).
-    "soupsieve>=2.9",
+    # parser (GHSA-gjv8-xp57-g29c) and 2.10 a slow `:has()` sibling match
+    # (GHSA-4j63-6c4x-wfg4). 3.0 through 4.1.4 fix a run of further selector
+    # DoS issues, among them GHSA-6655-6qjp-jx7x, GHSA-mmhr-3c5m-f64f,
+    # GHSA-98qm-p6jx-5wj2 and GHSA-gcq2-p324-qj2v (quadratic `:lang()`), and
+    # 4.1.4 a cache that keeps document strings alive (GHSA-6c29-59v4-26r3).
+    # 3.0.2 and later require Python 3.11.5, so older interpreters keep the
+    # 2.10 floor and several of these advisories.
+    "soupsieve>=2.10; python_full_version < '3.11.5'",
+    "soupsieve>=4.1.4; python_full_version >= '3.11.5'",
     # ipython reaches us via ipykernel, whose >=6.0 floor still admits 7.x.
     # 8.10.0 fixes command injection through set_term_title on Windows
     # (CVE-2023-24816).
     "ipython>=8.10.0",
+    # nbconvert reaches us via jupyter_server (>=6.4.4). 7.17.2 fixes an
+    # arbitrary file write through output filenames on export
+    # (GHSA-pjvx-prjx-h659).
+    "nbconvert>=7.17.2",
+    # anyio reaches us via mcp, anthropic, openai and jupyter_server, and NBI
+    # imports it directly. 4.14.2 fixes IDNA 2003 host name encoding in
+    # TLSStream that allows certificate spoofing (GHSA-82r6-8w77-94w6).
+    "anyio>=4.14.2",
+    # opentelemetry-api reaches us via recent anthropic releases (the
+    # anthropic floor also admits older ones without it). 1.45.2 fixes unbounded
+    # tracestate and quadratic traceparent parsing (GHSA-xcq7-p3pf-p88h,
+    # GHSA-mf5v-w3w3-f6cg).
+    "opentelemetry-api>=1.45.2",
 ]
 dynamic = ["version", "description", "authors", "urls", "keywords"]
 
