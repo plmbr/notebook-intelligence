@@ -37,6 +37,11 @@ require a configured chat provider skip cleanly on a fresh Galata workspace.
 
 ## Running locally
 
+If the extension is linked with `jupyter labextension develop`, check the
+jupyter_server and jupyterlab_server versions in the
+[development install](../CONTRIBUTING.md#development-install) notes first.
+With older ones NBI never loads and every spec times out.
+
 From the repository root:
 
 ```bash

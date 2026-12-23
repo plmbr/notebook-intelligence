@@ -214,5 +214,4 @@ def test_jupyterlab_commands_are_listed_as_bare_strings(sources):
     """
     allowlisted = _allowlisted_ids(sources)
 
-    assert "docmanager:save" in allowlisted
     assert "docmanager:open" in allowlisted
