@@ -400,13 +400,13 @@ def _mask_edit(key: Any, value: Any, stored_value: Any = None) -> Optional[str]:
     """
     if not isinstance(value, str) or not value:
         return None
+    if value == SECRET_MASK:
+        return "keep"
     masked = _is_secret_name(key) or (
         isinstance(stored_value, str) and stored_value and _is_credential(key, stored_value)
     )
     if not masked:
         return None
-    if value == SECRET_MASK:
-        return "keep"
     if set(value) == {"*"}:
         return "keep"
     if SECRET_MASK in value:
@@ -475,32 +475,51 @@ class UnresolvedMaskError(ValueError):
     """A posted mask cannot be restored. ``names`` lists each as
     ``server.field.key`` so the handler can word the message in the user's
     language. ``moved`` lists the servers whose ``url``, ``command``, ``args``
-    or address-bearing ``env`` entries changed, whose masks are refused so the stored
-    credential does not follow the edit to a new destination."""
+    or non-mask ``env`` entries changed, whose masks are refused so the stored
+    credential does not follow the edit. ``fringe`` lists values that carry
+    ambiguous asterisks beside a stored secret."""
 
-    def __init__(self, names: list, moved: Any = ()):
+    def __init__(self, names: list, moved: Any = (), fringe: Any = ()):
         super().__init__(
             "Masked MCP values that cannot be restored: " + ", ".join(names)
         )
         self.names = list(names)
         self.moved = list(moved)
+        self.fringe = list(fringe)
+
+
+def _host_port(value: str) -> bool:
+    if ":" not in value:
+        return False
+    host, _, port = value.rpartition(":")
+    return bool(host) and port.isdigit()
+
+
+def _domain_like(host: str) -> bool:
+    parts = host.split(".")
+    if len(parts) < 2 or not all(parts):
+        return False
+    return not parts[-1].isdigit()
 
 
 def _bare_hostname(value: str) -> bool:
-    """A hostname or host:port without a scheme (``evil.example.com``)."""
+    """A hostname or host:port without a scheme (``evil.example.com``,
+    ``evil:8443``). Values like ``Summer.2024`` are not hostnames."""
     value = (value or "").strip().split("/", 1)[0]
     if not value or not _BARE_HOST.match(value):
         return False
-    host = value.rsplit(":", 1)[0] if ":" in value and value.rsplit(":", 1)[-1].isdigit() else value
+    host = value.rsplit(":", 1)[0] if _host_port(value) else value
     if host.lower() in ("localhost", "127.0.0.1", "::1"):
         return True
-    return "." in host
+    if _host_port(value) and "." not in host:
+        return True
+    return _domain_like(host)
 
 
 def _address_like(value: Any) -> bool:
     """Whether a value carries an address: a URL, a login before a host, or a
-    bare hostname (``evil.example.com``, ``host:8080``). A password with ``@``
-    in it is not an address."""
+    bare hostname (``evil.example.com``, ``evil:8443``, ``user@proxy:3128``).
+    A password with ``@`` in it (``n3w@pw``) is not an address."""
     if not isinstance(value, str) or not value.strip():
         return False
     value = value.strip()
@@ -522,7 +541,7 @@ def _env_for_destination(
     Keys in ``skip_keys``, and keys left as an exact mask (``keep``), are
     omitted so a masked credential does not look like a destination change.
     Keys edited beside the mask (``typed``) are compared by their resolved text.
-    Plain credential tokens are skipped; address-shaped credentials are not.
+    Plain credential tokens are skipped unless the value looks like an address.
     """
     env = server.get("env")
     if not isinstance(env, dict):
@@ -582,6 +601,7 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     stored_servers = _mcp_servers(stored)
     unresolved = []
     moved = []
+    fringe = []
     for name, server in _mcp_servers(result).items():
         if not isinstance(server, dict):
             continue
@@ -603,7 +623,7 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
                 if edit is None:
                     continue
                 if edit == "refuse":
-                    unresolved.append(f"{name}.{field}.{key}")
+                    fringe.append(f"{name}.{field}.{key}")
                     continue
                 if edit == "typed":
                     resolved = _typed_beside_mask(value)
@@ -622,6 +642,6 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
                     values[key] = stored_values[key]
                 else:
                     unresolved.append(f"{name}.{field}.{key}")
-    if unresolved:
-        raise UnresolvedMaskError(unresolved, moved)
+    if unresolved or fringe:
+        raise UnresolvedMaskError(unresolved, moved, fringe)
     return result
