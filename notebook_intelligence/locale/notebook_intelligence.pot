@@ -1170,6 +1170,10 @@ msgstr ""
 msgid "Enter the real value; these masked values have nothing saved to keep: %1."
 msgstr ""
 
+#: notebook_intelligence/extension.py
+msgid "Retype the full value; partial edits beside the mask are not allowed: %1."
+msgstr ""
+
 #: notebook_intelligence/claude.py
 msgid "Entered plan mode"
 msgstr ""
