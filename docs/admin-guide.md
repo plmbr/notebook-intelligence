@@ -135,7 +135,8 @@ The full surface, in one table.
 | `LITELLM_LOCAL_MODEL_COST_MAP`                   | bool  | `true` (NBI default)        | env                                          | litellm setting that NBI defaults to `true` when it loads litellm, so litellm reads the model-cost map bundled with the installed package instead of fetching it over HTTP (litellm's own default), which stalls on proxied networks. Set to `false` before starting JupyterLab to restore litellm's remote fetch.                                                                                                                                                                                                                                                                                                                                                         |
 | `NBI_DISABLE_OUTPUT_SCRUB`                       | bool  | unset                       | env                                          | When set (`1` / `true` / `yes` / `on`), disables the shell-tool output scrubber so raw stdout/stderr (including any env-var values that leak) is sent through to chat. Default off; the scrubber redacts values for sensitive-named env vars (`TOKEN`, `SECRET`, `API_KEY`, ...) plus tokens with well-known credential prefixes (`ghp_`, `sk-ant-`, `AKIA`, ...). Opt out only when debugging credential helpers where the redaction interferes.                                                                                                                                                                                                                          |
 | `GITHUB_TOKEN`, `GH_TOKEN`                       | str   | unset                       | env                                          | Used (in that order) by user-initiated skill imports and GitHub-sourced plugin marketplace adds for GitHub auth. Falls back to `gh` CLI auth.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `NBI_*_POLICY`                                   | str   | `user-choice`               | env                                          | Lock individual Settings panel toggles. The full list and the matching traitlets follow the table. Three exceptions to the `user-choice` default all default to `force-off`: `NBI_CLAUDE_BYPASS_PERMISSIONS_POLICY` (see [Allowing Bypass Permissions](#allowing-bypass-permissions-in-the-claude-permission-mode-selector)), `NBI_ACP_MODE_POLICY` (the experimental ACP agent mode), and `NBI_ACP_FULL_ACCESS_POLICY` (the ACP agent running tools without asking).                                                                                                                                                                                                      |
+| `NBI_*_POLICY`                                   | str   | `user-choice`               | env                                          | User-configurable feature policies. Most default to `user-choice`; `NBI_CLAUDE_BYPASS_PERMISSIONS_POLICY`, `NBI_ACP_MODE_POLICY`, and `NBI_ACP_FULL_ACCESS_POLICY` default to `force-off`. The admin-only extension-tool policy is listed separately below.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY`      | str   | `off`                       | env / traitlet                               | Admin-only gate; no user toggle. Accepts `on`, `off`, `force-on`, and `force-off` case-insensitively. `user-choice` logs a warning and is treated as `off`; other invalid values are rejected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Model value locks                                | str   | unset                       | env                                          | `NBI_CHAT_MODEL_PROVIDER`, `NBI_CHAT_MODEL_ID`, `NBI_INLINE_COMPLETION_MODEL_PROVIDER`, `NBI_INLINE_COMPLETION_MODEL_ID`, `NBI_CLAUDE_CHAT_MODEL`, `NBI_CLAUDE_INLINE_CHAT_MODEL`, `NBI_CLAUDE_INLINE_COMPLETION_MODEL`, `NBI_ACP_CHAT_MODEL`: value-presence locks. A non-empty value pins the matching model control and disables it; empty or unset leaves it to the user. `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_BASE_URL` lock the Claude and ACP key and base URL fields the same way. See [README → Admin policies](../README.md#admin-policies).                                                                                 |
 | `NBI_MCP_*` timeouts                             | float | `60`, `30`, `5`, `5`        | env                                          | `NBI_MCP_CONNECT_TIMEOUT`, `NBI_MCP_SERVER_RESPONSE_TIMEOUT`, `NBI_MCP_CAPABILITY_RETRY_DELAY`, `NBI_MCP_DISCONNECT_TIMEOUT`, in that order. Seconds. For NBI's own (non-Claude) MCP servers: the handshake limit, the per-request response limit, the delay between capability-fetch retries, and how long a stop waits on a server still in its handshake. Invalid or non-positive values log a warning and keep the default. Read at server startup.                                                                                                                                                                                                                    |
 | `NBI_CLAUDE_AGENT_*` timeouts                    | float | `15`, `1800`, `20`          | env                                          | `NBI_CLAUDE_AGENT_CONNECT_TIMEOUT`, `NBI_CLAUDE_AGENT_CLIENT_RESPONSE_TIMEOUT`, `NBI_CLAUDE_AGENT_HEARTBEAT_INTERVAL`, in that order. Seconds. Claude mode's CLI connect limit, per-turn response limit, and heartbeat interval. Read when NBI loads. Unlike the MCP timeouts, these are not validated: a value that is not a plain number (such as `15s`) stops the NBI extension from loading, and zero or negative values are accepted as given.                                                                                                                                                                                                                        |
@@ -143,7 +144,13 @@ The full surface, in one table.
 | `NBI_CHATBOOK_POLICY`                            | str   | `user-choice`               | env / traitlet `chatbook_policy`             | Gate Chatbook natural-language notebook cells. `force-off` hides the Chatbook kernelspec, launcher tile, Settings tab, and commands, and returns 403 from the generate and mention APIs. See [Disabling Chatbook natural-language notebooks](#disabling-chatbook-natural-language-notebooks).                                                                                                                                                                                                                                                                                                                                                                              |
 | `NBI_CHATBOOK_MAX_EXECUTION_MODE`                | str   | `auto-run`                  | env / traitlet `chatbook_max_execution_mode` | Cap Chatbook natural-language execution. Users cannot pick a more permissive mode. Values: `always-confirm`, `confirm-if-risky`, `auto-run`. See [`docs/chatbook.md`](chatbook.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-The `NBI_*_POLICY` variables are `NBI_EXPLAIN_ERROR_POLICY`, `NBI_OUTPUT_FOLLOWUP_POLICY`, `NBI_OUTPUT_TOOLBAR_POLICY`, `NBI_CLAUDE_MODE_POLICY`, `NBI_ACP_MODE_POLICY`, `NBI_ACP_FULL_ACCESS_POLICY`, `NBI_PERF_DIAGNOSTICS_POLICY`, `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`, `NBI_CLAUDE_CODE_TOOLS_POLICY`, `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`, `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`, `NBI_SKILLS_MANAGEMENT_POLICY`, `NBI_CLAUDE_MCP_MANAGEMENT_POLICY`, `NBI_CLAUDE_PLUGINS_MANAGEMENT_POLICY`, `NBI_CLAUDE_BYPASS_PERMISSIONS_POLICY`, `NBI_TERMINAL_DRAG_DROP_POLICY`, `NBI_REFRESH_OPEN_FILES_ON_DISK_CHANGE_POLICY`, and `NBI_CHATBOOK_POLICY`. Each has a matching traitlet named without the `NBI_` prefix in lower case (`claude_mode_policy`). See [README → Admin policies](../README.md#admin-policies) for the control each one locks, and [README → Performance diagnostics](../README.md#performance-diagnostics) for `NBI_PERF_DIAGNOSTICS_POLICY`.
+The user-configurable `NBI_*_POLICY` variables are `NBI_EXPLAIN_ERROR_POLICY`, `NBI_OUTPUT_FOLLOWUP_POLICY`, `NBI_OUTPUT_TOOLBAR_POLICY`, `NBI_CLAUDE_MODE_POLICY`, `NBI_ACP_MODE_POLICY`, `NBI_ACP_FULL_ACCESS_POLICY`, `NBI_PERF_DIAGNOSTICS_POLICY`, `NBI_CLAUDE_CONTINUE_CONVERSATION_POLICY`, `NBI_CLAUDE_CODE_TOOLS_POLICY`, `NBI_CLAUDE_JUPYTER_UI_TOOLS_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_USER_POLICY`, `NBI_CLAUDE_SETTING_SOURCE_PROJECT_POLICY`, `NBI_STORE_GITHUB_ACCESS_TOKEN_POLICY`, `NBI_SKILLS_MANAGEMENT_POLICY`, `NBI_CLAUDE_MCP_MANAGEMENT_POLICY`, `NBI_CLAUDE_PLUGINS_MANAGEMENT_POLICY`, `NBI_CLAUDE_BYPASS_PERMISSIONS_POLICY`, `NBI_TERMINAL_DRAG_DROP_POLICY`, `NBI_REFRESH_OPEN_FILES_ON_DISK_CHANGE_POLICY`, and `NBI_CHATBOOK_POLICY`. Each has a matching traitlet named without the `NBI_` prefix in lower case (`claude_mode_policy`). See [README → Admin policies](../README.md#admin-policies) for the control each one locks, and [README → Performance diagnostics](../README.md#performance-diagnostics) for `NBI_PERF_DIAGNOSTICS_POLICY`.
+
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` controls Claude's access to
+registered extension tools. It is admin-only, defaults to `off`, and accepts
+`on` / `force-on` or `off` / `force-off`, case-insensitively. `user-choice`
+logs a warning and is treated as `off`; other invalid values are rejected.
+See [Providing NBI extension tools to Claude mode](#providing-nbi-extension-tools-to-claude-mode).
 
 Configure traitlets in `jupyter_server_config.py`:
 
@@ -395,6 +402,62 @@ c.NotebookIntelligence.allow_enabling_providers_with_env = True
 ```bash
 NBI_ENABLED_PROVIDERS=github-copilot,ollama
 ```
+
+### Providing NBI extension tools to Claude mode
+
+`NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY` is an admin-only gate for exposing
+tools registered through `register_toolset()` to Claude mode. The default is
+`off`; there is no per-user switch or Settings panel control for this gate.
+
+| Value              | Behavior                                            |
+| ------------------ | --------------------------------------------------- |
+| `on`, `force-on`   | Provide valid registered extension tools to Claude. |
+| `off`, `force-off` | Disable Claude's extension tools (default).         |
+| `user-choice`      | Log a warning and disable Claude's extension tools. |
+
+Values are case-insensitive, and surrounding whitespace is ignored in the
+environment variable. `user-choice` is accepted for compatibility with shared
+policy configurations, logs a warning, and is treated as `off`. It does not
+enable a user preference or Settings toggle. Other invalid values are
+rejected. The environment variable overrides the matching Jupyter traitlet:
+
+```python
+c.NotebookIntelligence.claude_jupyter_extension_tools_policy = "force-on"
+```
+
+Or configure the environment before starting JupyterLab:
+
+```bash
+export NBI_CLAUDE_JUPYTER_EXTENSION_TOOLS_POLICY=force-on
+```
+
+Each extension must also be enabled through its own configuration.
+Restart the JupyterLab server after changing these settings or the policy;
+runtime extension hot reload is not supported.
+
+When enabled, NBI snapshots registered tools after extension registration and
+provides valid tools through an in-process SDK MCP server named
+`nbi_extensions`. With the gate off or no valid tools, this server is omitted.
+The generated server is not written to user MCP configuration files. All
+valid registered toolsets are provided together; Agent-mode tool selection
+does not filter them in Claude mode.
+
+Tools use Claude's standard approval prompt, with stable MCP aliases shown as
+tool names. This gate does not add them to `allowed_tools` or grant automatic
+approval. Extension-specific `pre_invoke` confirmation text and auto-approval
+preferences are not mapped. The existing Bypass Permissions mode applies when
+permitted and selected. The separate "Jupyter UI tools" setting controls the
+built-in `nbi` server.
+
+NBI validates tool definitions during connection setup. Tools whose input
+schemas contain top-level `anyOf`, `oneOf`, or `allOf` are skipped and logged;
+this check preserves nested schemas. NBI also checks parameter names in
+top-level and nested object schemas against `^[a-zA-Z0-9_.-]{1,64}$`. Tools
+with unsupported names are skipped and logged without renaming their
+parameters. Invalid toolsets are skipped while valid toolsets remain available. If extension MCP setup fails, NBI logs the error
+and connects Claude without the extension server or its instructions.
+
+The integration requires `claude-agent-sdk>=0.2.176`.
 
 ### Disabling built-in tools
 
@@ -1030,13 +1093,13 @@ NBI is tested against the JupyterLab and `jupyter_server` versions declared in [
 | 4.4.x       | 4.x        | 2.x            | 3.10–3.12 |
 | 4.3.x       | 4.x        | 2.x            | 3.10–3.12 |
 
-`mcp` is capped at `<2` in `pyproject.toml` (2.x moved the FastMCP server out of the SDK, so `mcp.server.fastmcp.tools` no longer resolves and the server extension fails to load). `litellm` (`>=1.111.0`), `claude-agent-sdk` (`>=0.2.121`), and `anthropic` carry lower bounds only. For production deployments, pin all of them in your image build, at or above NBI's floors:
+`mcp` is capped at `<2` in `pyproject.toml` (2.x moved the FastMCP server out of the SDK, so `mcp.server.fastmcp.tools` no longer resolves and the server extension fails to load). `litellm` (`>=1.111.0`), `claude-agent-sdk` (`>=0.2.176`), and `anthropic` carry lower bounds only. For production deployments, pin all of them in your image build, at or above NBI's floors:
 
 ```bash
 pip install \
   "notebook-intelligence==6.3.*" \
   "litellm>=1.111.0,<1.112" \
-  "claude-agent-sdk>=0.2.121,<0.3" \
+  "claude-agent-sdk>=0.2.176,<0.3" \
   "anthropic==2.*" \
   "mcp==1.30.*"
 ```

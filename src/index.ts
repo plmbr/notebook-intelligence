@@ -130,7 +130,8 @@ import {
   getTokenCount,
   getWholeNotebookContent,
   isSelectionEmpty,
-  markdownToComment
+  markdownToComment,
+  waitForDuration
 } from './utils';
 import { pollUntil } from './poll-until';
 import { cellOutputAsContextBundle } from './cell-output-bundle';
