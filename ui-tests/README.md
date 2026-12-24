@@ -44,6 +44,11 @@ JupyterLab 4.6.x, and a mismatched pair times out in the `page` fixture before
 any test runs. `package.json` pins Galata to `~5.6.4`, so install a matching
 JupyterLab explicitly rather than taking the latest.
 
+If the extension is linked with `jupyter labextension develop`, check the
+jupyter_server and jupyterlab_server versions in the
+[development install](../CONTRIBUTING.md#development-install) notes first.
+With older ones NBI never loads and every spec times out.
+
 From the repository root:
 
 ```bash

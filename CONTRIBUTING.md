@@ -120,6 +120,16 @@ For historical reasons, every new admin policy has to be wired in seven places: 
 
 The comment above `FEATURE_POLICY_SPEC` in `extension.py` lists every site — that's the closest thing to a guardrail today. A future registration helper that derived most of these from a single declaration would be a welcome cleanup.
 
+## Preview a pull request in Binder
+
+Click the Binder badge in the pull request comments to open JupyterLab with that branch's Notebook Intelligence frontend and server extension installed. From the Launcher, create a Python notebook and try the change. After a new push, click the same badge again to start a session for the updated branch. The first launch for a commit can take several minutes while Binder builds the environment.
+
+GitHub posts the badge when a PR is opened or reopened. If an existing PR has no badge, open `https://mybinder.org/v2/gh/<owner>/<repo>/<branch>?urlpath=lab` using the PR's source repository and branch. For a fork PR, use the fork owner's name. Encode any slash in the branch name as `%2F`.
+
+If your branch lacks `binder/`, merge `main` into it or rebase onto `main` before launching the preview.
+
+Never sign in to Copilot or enter an API key in a Binder preview. For tests that need credentials, review the code and use a local development install.
+
 ## Development install
 
 You'll need Node.js 18 or newer to build the frontend. The `jlpm` command is JupyterLab's pinned version of [yarn](https://yarnpkg.com/) — install JupyterLab first to get it.
@@ -128,6 +138,9 @@ You'll need Node.js 18 or newer to build the frontend. The `jlpm` command is Jup
 # Clone the repo and change into the directory.
 # Install the package in development mode.
 pip install -e "."
+
+# Make sure JupyterLab can serve the linked extension (see below).
+pip install -U "jupyter_server>=2.21.1" "jupyterlab_server>=2.28.1"
 
 # Link the development version of the extension with JupyterLab.
 jupyter labextension develop . --overwrite
@@ -138,6 +151,8 @@ jupyter server extension enable notebook_intelligence
 # Build the TypeScript source.
 jlpm build
 ```
+
+`jupyter labextension develop` links the extension into JupyterLab with a symlink to `notebook_intelligence/labextension`. Since tornado 6.5.9, the static file handler refuses to follow a symlink out of the directory it serves unless it is told to, and only `jupyter_server` 2.21.1 with `jupyterlab_server` 2.28.1 or later tell it to for linked extensions. With older versions the link is served as a 403: the NBI sidebar never appears, the browser console logs a warning (not an error, so an Errors-only console filter hides it) reading `Failed to create module: package: @plmbr/notebook-intelligence; module: ./extension`, and the server log shows `403 GET /lab/extensions/@plmbr/notebook-intelligence/static/remoteEntry.<hash>.js ... is not in root static directory`. Upgrading those two packages, as above, fixes it. No server setting can do the same, because the handler's options are fixed in `jupyterlab_server`.
 
 Run JupyterLab and the watch loop in two terminals to pick up source changes automatically:
 

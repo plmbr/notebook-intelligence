@@ -14,7 +14,10 @@ import os
 import fnmatch
 
 from notebook_intelligence.util import (
+    RENAME_NOTEBOOK_SUCCESS,
+    SAVE_NOTEBOOK_SUCCESS,
     get_jupyter_root_dir,
+    notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
 )
@@ -295,9 +298,11 @@ async def create_new_notebook(
             'kernelName': effective_kernel_name,
         }
     )
-    file_path = ui_cmd_response['path']
+    file_path = ui_cmd_response.get('path') if isinstance(ui_cmd_response, dict) else None
+    if not isinstance(file_path, str) or not file_path:
+        return f"Error: could not create the notebook: {ui_cmd_response}"
 
-    return f"Created new notebook at {file_path}"
+    return f"Created new notebook at {file_path}. Later notebook tools in this request (cell edits, run, save, rename) act on this notebook."
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -308,7 +313,9 @@ async def rename_notebook(new_name: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:rename-notebook', {'newName': new_name})
-    return str(ui_cmd_response)
+    if ui_cmd_response == RENAME_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("rename the notebook", ui_cmd_response) if ui_cmd_response in (None, "void") or str(ui_cmd_response).startswith("Error") else f"Error: {ui_cmd_response}"
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -322,7 +329,7 @@ async def add_markdown_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added markdown cell at index {cell_index}"
-    return "Added markdown cell to notebook"
+    return notebook_unavailable_error("add the markdown cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -336,7 +343,7 @@ async def add_code_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added code cell at index {cell_index}"
-    return "Added code cell to notebook"
+    return notebook_unavailable_error("add the code cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -415,6 +422,8 @@ async def delete_cell(cell_index: int, **args) -> str:
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": cell_index})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("delete the cell", ui_cmd_response)
 
     return f"Deleted the cell at index: {cell_index}"
 
@@ -430,8 +439,10 @@ async def insert_cell(cell_index: int, cell_type: str, source: str, **args) -> s
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": cell_index, "cellType": cell_type, "source": source})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("insert the cell", ui_cmd_response)
 
-    return str(ui_cmd_response)
+    return f"Inserted a {cell_type} cell at index: {cell_index}"
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -450,12 +461,13 @@ async def run_cell(cell_index: int, **args) -> str:
 @nbapi.auto_approve
 @nbapi.tool
 async def save_notebook(**args) -> str:
-    """Save the changes in active notebook to disk.
+    """Save the changes in the notebook this request is working on to disk.
     """
     response: ChatResponse = args["response"]
-    ui_cmd_response = await response.run_ui_command('docmanager:save')
-
-    return f"Saved the notebook"
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:save-notebook', {})
+    if ui_cmd_response == SAVE_NOTEBOOK_SUCCESS:
+        return ui_cmd_response
+    return notebook_unavailable_error("save the notebook", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
