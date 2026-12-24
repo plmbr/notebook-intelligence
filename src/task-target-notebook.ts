@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { CommandIDs } from './command-ids';
 
-// Cell, save and rename commands accept an optional `notebookPath` to bypass
+// Cell-targeting commands accept an optional `notebookPath` to bypass
 // `app.shell.currentWidget`. When the agent runs a task and the user
 // switches tabs mid-run, the previously-active notebook is no longer the
 // focused widget; the chat sidebar injects the captured task-target path
@@ -52,34 +52,123 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
   return newPath;
 }
 
+// Commands whose result can move the target. Later commands in the same
+// request wait for these.
+const RETARGETING_COMMAND_IDS: ReadonlySet<string> = new Set([
+  CommandIDs.createNewNotebook,
+  CommandIDs.renameNotebook
+]);
+
 /**
- * The task-target path after `commandId` ran with `args` and answered
- * `result`. A notebook the request created becomes the target for every
- * later notebook tool in the request (cell edits, run, save, rename), as
- * the create tool's result tells the model. A successful rename of the
- * target moves it to the new name, so later edits keep finding it.
+ * The notebook one chat request edits.
+ *
+ * Starts at the notebook that was active when the request was sent, so a
+ * tab switch mid-run does not redirect edits, saves or renames (#252,
+ * #567). When the request creates a notebook, later commands follow the new
+ * notebook instead of the one the request started in (#555). When the
+ * request renames its notebook, later commands follow it to the new name.
+ * If creating a notebook failed, notebook edits are refused rather than
+ * falling back to the original notebook.
+ *
+ * One instance per request, so concurrent requests (the sidebar and the
+ * notebook toolbar) cannot retarget each other.
  */
-export function taskTargetPathAfterCommand(
-  commandId: string,
-  args: Record<string, unknown> | undefined,
-  result: unknown,
-  taskTargetPath: string | null
-): string | null {
-  if (commandId === CommandIDs.createNewNotebook) {
-    const createdPath = (result as { path?: unknown } | null | undefined)?.path;
-    if (typeof createdPath === 'string' && createdPath.endsWith('.ipynb')) {
-      return createdPath;
+export class TaskNotebookTarget {
+  private _path: string | null;
+  private _unavailable = false;
+  private _retargeting: Promise<unknown> = Promise.resolve();
+
+  constructor(activeFilePath: string | null | undefined) {
+    this._path = activeFilePath?.endsWith('.ipynb') ? activeFilePath : null;
+  }
+
+  get path(): string | null {
+    return this._path;
+  }
+
+  /**
+   * Run one UI command for this request: prepare, execute and record it.
+   * Returns the command's result, or the refusal text when it was not run.
+   *
+   * Every command first waits for the request's earlier creates and
+   * renames, so a cell edit sent alongside a create (parallel tool calls)
+   * lands in the new notebook. Other commands do not wait for each other,
+   * so a long cell run does not hold up the rest of the request.
+   */
+  run(
+    commandId: string,
+    args: Record<string, unknown> | undefined,
+    execute: (
+      commandId: string,
+      args: Record<string, unknown> | undefined
+    ) => Promise<unknown>
+  ): Promise<unknown> {
+    const result = this._retargeting.then(async () => {
+      const prepared = this.prepare(commandId, args);
+      if ('error' in prepared) {
+        return prepared.error;
+      }
+      let value: unknown;
+      try {
+        value = await execute(commandId, prepared.args);
+      } catch (error) {
+        value = `Error executing command: ${error}`;
+      }
+      this.record(commandId, prepared.args, value);
+      return value;
+    });
+    if (RETARGETING_COMMAND_IDS.has(commandId)) {
+      this._retargeting = result.catch(() => undefined);
     }
-    return taskTargetPath;
+    return result;
   }
-  if (
-    commandId === CommandIDs.renameNotebook &&
-    result === RENAME_NOTEBOOK_SUCCESS &&
-    taskTargetPath &&
-    args?.notebookPath === taskTargetPath &&
-    typeof args.newName === 'string'
-  ) {
-    return renamedNotebookPath(taskTargetPath, args.newName);
+
+  /**
+   * Args to run `commandId` with, or an error to answer with instead of
+   * running it.
+   */
+  prepare(
+    commandId: string,
+    args: Record<string, unknown> | undefined
+  ): { args: Record<string, unknown> | undefined } | { error: string } {
+    if (!NOTEBOOK_TARGETED_COMMAND_IDS.has(commandId) || args?.notebookPath) {
+      return { args };
+    }
+    if (this._unavailable) {
+      return {
+        error:
+          'Error: the notebook this request tried to create is not available, so no notebook was changed. Create the notebook again before editing it.'
+      };
+    }
+    return { args: injectTaskTargetNotebook(commandId, args, this._path) };
   }
-  return taskTargetPath;
+
+  /** Update the target from the result of a command that just ran. */
+  record(
+    commandId: string,
+    args: Record<string, unknown> | undefined,
+    result: unknown
+  ): void {
+    if (commandId === CommandIDs.createNewNotebook) {
+      const createdPath = (result as { path?: unknown } | null | undefined)
+        ?.path;
+      if (typeof createdPath === 'string' && createdPath.endsWith('.ipynb')) {
+        this._path = createdPath;
+        this._unavailable = false;
+      } else {
+        this._path = null;
+        this._unavailable = true;
+      }
+      return;
+    }
+    if (
+      commandId === CommandIDs.renameNotebook &&
+      result === RENAME_NOTEBOOK_SUCCESS &&
+      typeof args?.notebookPath === 'string' &&
+      args.notebookPath === this._path &&
+      typeof args.newName === 'string'
+    ) {
+      this._path = renamedNotebookPath(this._path, args.newName);
+    }
+  }
 }

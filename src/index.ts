@@ -133,6 +133,7 @@ import {
   markdownToComment,
   waitForDuration
 } from './utils';
+import { pollUntil } from './poll-until';
 import { cellOutputAsContextBundle } from './cell-output-bundle';
 import { claimMCPTempFileName } from './mcp-config-temp-file';
 import { saveMCPConfig } from './mcp-config-save';
@@ -1123,35 +1124,28 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     ): Promise<boolean> => {
       const isNotebook = filePath.endsWith('.ipynb');
 
-      return new Promise<boolean>((resolve, reject) => {
-        const checkIfActive = () => {
+      return pollUntil(
+        () => {
           const activeFilePath =
             ActiveDocumentWatcher.activeDocumentInfo.filePath;
           const filePathToCheck = filePath;
           const currentWidget = app.shell.currentWidget;
-          if (
+          return Boolean(
             activeFilePath === filePathToCheck &&
-            ((isNotebook &&
-              currentWidget instanceof NotebookPanel &&
-              currentWidget.content.activeCell &&
-              currentWidget.content.activeCell.node.contains(
-                document.activeElement
-              )) ||
-              (!isNotebook &&
-                currentWidget instanceof FileEditorWidget &&
-                currentWidget.content.editor.hasFocus()))
-          ) {
-            resolve(true);
-          } else {
-            setTimeout(checkIfActive, 200);
-          }
-        };
-        checkIfActive();
-
-        waitForDuration(10000).then(() => {
-          resolve(false);
-        });
-      });
+              ((isNotebook &&
+                currentWidget instanceof NotebookPanel &&
+                currentWidget.content.activeCell &&
+                currentWidget.content.activeCell.node.contains(
+                  document.activeElement
+                )) ||
+                (!isNotebook &&
+                  currentWidget instanceof FileEditorWidget &&
+                  currentWidget.content.editor.hasFocus()))
+          );
+        },
+        200,
+        10000
+      );
     };
 
     const panel = new Panel();
@@ -1477,12 +1471,22 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             });
           }
 
-          contents.save(newNBFile.path, {
+          await contents.save(newNBFile.path, {
             content: nbFileContent,
             format: 'json',
             type: 'notebook'
           });
-          docManager.openOrReveal(newNBFile.path);
+          const newNBWidget = docManager.openOrReveal(newNBFile.path);
+          // Cells added before the file finishes loading are replaced by
+          // the load, so the agent's next edit must wait for it. Bounded
+          // like the wait below, since `ready` never settles if loading
+          // fails.
+          if (newNBWidget) {
+            await Promise.race([
+              newNBWidget.context.ready,
+              waitForDuration(10000)
+            ]);
+          }
 
           await waitForFileToBeActive(newNBFile.path);
 
@@ -2118,8 +2122,9 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     // after the user switches tabs mid-task. If a `notebookPath` was
     // supplied but no longer resolves (target tab was closed, or the
     // notebook was renamed outside the request), we *do not* silently fall
-    // through to `currentWidget`, since that would let the agent mutate a different notebook than it
-    // believed it was operating on. Surface the error and bail.
+    // through to `currentWidget`, since that would let the agent mutate a
+    // different notebook than it believed it was operating on. Surface the
+    // error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no
     // `notebookPath`; the current widget is the intended target and the

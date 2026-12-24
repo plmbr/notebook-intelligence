@@ -1,0 +1,16 @@
+name: Binder preview
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # This job only posts a link. Binder builds the PR code when a reviewer launches it.
+      - uses: jupyterlab/maintainer-tools/.github/actions/binder-link@7fdff066fd26a47fabe44e7f91fcc5f659e0b792 # v1
+        with:
+          github_token: ${{ github.token }}

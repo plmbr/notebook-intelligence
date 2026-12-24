@@ -25,6 +25,7 @@ from notebook_intelligence import perf
 from notebook_intelligence.api import AskUserQuestionData, BackendMessageType, CancelToken, ChatCommand, ChatModel, ChatRequest, ChatResponse, ClaudeToolType, CompletionContext, ConfirmationData, Host, InlineCompletionModel, MarkdownData, ProgressData, SignalImpl, ToolCallData, UICommandCancelledError, UserInputCancelledError
 from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.claude_sessions import CONTROL_SLASH_COMMANDS
+from notebook_intelligence.claude_extension_mcp import EXTENSION_MCP_SERVER_NAME, ExtensionToolTurn, build_extension_mcp_tools
 from notebook_intelligence.feature_flags import is_external_ui_tools_active
 from notebook_intelligence._version import __version__ as NBI_VERSION
 import base64
@@ -1452,7 +1453,7 @@ class ClaudeCodeInlineCompletionModel(InlineCompletionModel):
 
 
 class ClaudeCodeClient():
-    def __init__(self, host: Host, client_options: ClaudeAgentOptions):
+    def __init__(self, host: Host, client_options: ClaudeAgentOptions, autoconnect: bool = True):
         self._host = host
         self._client_options = client_options
         self._websocket_connector = host.websocket_connector
@@ -1469,11 +1470,13 @@ class ClaudeCodeClient():
         self._continue_conversation: bool | None = None
         # One-shot, cleared after _create_client applies it.
         self._resume_session_id: str | None = None
+        self.active_extension_turn: Optional[ExtensionToolTurn] = None
         # Connect on a background thread so JupyterLab's startup path isn't
         # blocked by the synchronous SDK handshake (#163). Callers that need
         # to wait for readiness (e.g. _ensure_connected from a chat request)
         # still call connect() directly and get the blocking behavior.
-        self.connect_in_background()
+        if autoconnect:
+            self.connect_in_background()
 
     @property
     def client_options(self) -> ClaudeAgentOptions:
@@ -1665,10 +1668,13 @@ class ClaudeCodeClient():
                     event_id = event["id"]
                     event_type = event["type"]
                     if event_type == ClaudeAgentEventType.Query:
+                        extension_turn = None
                         try:
                             request: ChatRequest = event["args"]["request"]
                             response: ChatResponse = event["args"]["response"]
 
+                            extension_turn = ExtensionToolTurn(request, response, sdk_client=client)
+                            self.active_extension_turn = extension_turn
                             set_current_request(request)
                             set_current_response(response)
                             trans = i18n.response_bundle(response)
@@ -1887,6 +1893,8 @@ class ClaudeCodeClient():
                                     trans.__("Error communicating with Claude agent: %1", str(e))
                                 ))
                         finally:
+                            if self.active_extension_turn is extension_turn:
+                                self.active_extension_turn = None
                             _emit(signal, {"id": event_id, "data": "query completed"})
                             set_current_request(None)
                             set_current_response(None)
@@ -1930,20 +1938,49 @@ class ClaudeCodeClient():
             self._connect_resolved.set()
 
     def _create_client(self) -> ClaudeSDKClient:
+        # Each SDK connection owns its MCP server. A cancelled connection can
+        # still be winding down while the next connection starts.
+        client_options = dataclasses.replace(
+            self._client_options,
+            mcp_servers=dict(self._client_options.mcp_servers or {}),
+        )
         continue_conversation_cfg = self._host.nbi_config.claude_settings.get('continue_conversation', False)
-        self._client_options.continue_conversation = self._continue_conversation if self._continue_conversation is not None else continue_conversation_cfg
+        client_options.continue_conversation = self._continue_conversation if self._continue_conversation is not None else continue_conversation_cfg
         self._continue_conversation = None
 
         # resume overrides continue_conversation: always start from the
         # chosen transcript, never the most recent one.
         if self._resume_session_id is not None:
-            self._client_options.resume = self._resume_session_id
-            self._client_options.continue_conversation = False
+            client_options.resume = self._resume_session_id
+            client_options.continue_conversation = False
             self._resume_session_id = None
         else:
-            self._client_options.resume = None
+            client_options.resume = None
 
-        return ClaudeSDKClient(options=self._client_options)
+        def get_extension_turn():
+            turn = self.active_extension_turn
+            return turn if turn is not None and turn.sdk_client is sdk_client else None
+
+        client_options.mcp_servers.pop(EXTENSION_MCP_SERVER_NAME, None)
+        try:
+            extension_tools, extension_instructions = build_extension_mcp_tools(self._host, get_extension_turn)
+            if extension_tools:
+                extension_server = create_compatible_sdk_mcp_server(
+                    name=EXTENSION_MCP_SERVER_NAME, version="1.0.0", tools=extension_tools
+                )
+                prompt = client_options.system_prompt
+                if extension_instructions:
+                    if isinstance(prompt, dict):
+                        prompt = dict(prompt)
+                        prompt["append"] = "\n\n".join(filter(None, [prompt.get("append", ""), extension_instructions]))
+                    else:
+                        prompt = "\n\n".join(filter(None, [prompt, extension_instructions]))
+                client_options.mcp_servers[EXTENSION_MCP_SERVER_NAME] = extension_server
+                client_options.system_prompt = prompt
+        except Exception:
+            log.warning("Failed to configure Claude extension tools; connecting without nbi_extensions", exc_info=True)
+        sdk_client = ClaudeSDKClient(options=client_options)
+        return sdk_client
 
     async def _get_client(self) -> ClaudeSDKClient:
         if self._client is None:
@@ -2214,7 +2251,7 @@ async def add_markdown_cell(args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return tool_text_response(f"Added markdown cell at index {cell_index}")
-    return tool_text_response(f"Added markdown cell to notebook")
+    return tool_text_response(notebook_unavailable_error("add the markdown cell", ui_cmd_response), is_error=True)
 
 @tool("add-code-cell", "Adds a code cell to the notebook.", {"source": str})
 async def add_code_cell(args) -> str:
@@ -2227,7 +2264,7 @@ async def add_code_cell(args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return tool_text_response(f"Added code cell at index {cell_index}")
-    return tool_text_response(f"Added code cell to notebook")
+    return tool_text_response(notebook_unavailable_error("add the code cell", ui_cmd_response), is_error=True)
 
 @tool("get-number-of-cells", "Gets the number of cells in the notebook.", {})
 async def get_number_of_cells(args) -> str:
@@ -2330,6 +2367,8 @@ async def delete_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": args['cell_index']})
+    if ui_cmd_response is not True:
+        return tool_text_response(notebook_unavailable_error("delete the cell", ui_cmd_response), is_error=True)
 
     return tool_text_response(f"Deleted the cell at index: {args['cell_index']}")
 
@@ -2344,8 +2383,10 @@ async def insert_cell(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    if ui_cmd_response is not True:
+        return tool_text_response(notebook_unavailable_error("insert the cell", ui_cmd_response), is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(f"Inserted a {args['cell_type']} cell at index: {args['cell_index']}")
 
 @tool("run-cell", "Runs the cell at zero-based index.", {"cell_index": int})
 async def run_cell(args) -> str:
@@ -2824,15 +2865,21 @@ async def _custom_permission_handler(
         return PermissionResultAllow()
 
 class ClaudeCodeChatParticipant(BaseChatParticipant):
-    def __init__(self, host: Host):
+    def __init__(self, host: Host, autoconnect: bool = True):
         super().__init__()
         self._update_client_debounced_timer = None
         self._host = host
         self._client_options: ClaudeAgentOptions = self._create_client_options()
-        self._client = ClaudeCodeClient(host, self._client_options)
+        self._client = ClaudeCodeClient(host, self._client_options, autoconnect=autoconnect)
         skill_manager = host.get_skill_manager()
         if skill_manager is not None and skill_manager is not NotImplemented:
             skill_manager.on_skills_changed(self._on_skills_changed)
+
+    def start(self):
+        """Build the MCP snapshot after NBI extensions have registered tools."""
+        self._client_options = self._create_client_options()
+        self._client.client_options = self._client_options
+        self._client.connect_in_background()
 
     def _on_skills_changed(self):
         # Called from the skill watcher thread. Marshal onto the Tornado event loop before
@@ -3026,6 +3073,9 @@ class ClaudeCodeChatParticipant(BaseChatParticipant):
             mcp_servers=mcp_servers,
             allowed_tools=allowed_tools,
             setting_sources=setting_sources,
+            # reset_permission_mode_tracking starts at default; match the
+            # actual CLI mode even when a newer CLI defaults to auto.
+            permission_mode=DEFAULT_PERMISSION_MODE,
             can_use_tool=custom_permission_handler,
             env=env,
             max_buffer_size=CLAUDE_CODE_MAX_BUFFER_SIZE,

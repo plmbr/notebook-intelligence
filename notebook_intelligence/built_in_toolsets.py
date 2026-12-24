@@ -329,7 +329,7 @@ async def add_markdown_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added markdown cell at index {cell_index}"
-    return "Added markdown cell to notebook"
+    return notebook_unavailable_error("add the markdown cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -343,7 +343,7 @@ async def add_code_cell(source: str, **args) -> str:
     cell_index = ui_cmd_response.get("cellIndex") if isinstance(ui_cmd_response, dict) else None
     if isinstance(cell_index, int):
         return f"Added code cell at index {cell_index}"
-    return "Added code cell to notebook"
+    return notebook_unavailable_error("add the code cell", ui_cmd_response)
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -422,6 +422,8 @@ async def delete_cell(cell_index: int, **args) -> str:
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:delete-cell-at-index', {"cellIndex": cell_index})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("delete the cell", ui_cmd_response)
 
     return f"Deleted the cell at index: {cell_index}"
 
@@ -437,8 +439,10 @@ async def insert_cell(cell_index: int, cell_type: str, source: str, **args) -> s
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:insert-cell-at-index', {"cellIndex": cell_index, "cellType": cell_type, "source": source})
+    if ui_cmd_response is not True:
+        return notebook_unavailable_error("insert the cell", ui_cmd_response)
 
-    return str(ui_cmd_response)
+    return f"Inserted a {cell_type} cell at index: {cell_index}"
 
 @nbapi.auto_approve
 @nbapi.tool

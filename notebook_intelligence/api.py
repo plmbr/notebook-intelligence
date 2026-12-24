@@ -22,7 +22,7 @@ from notebook_intelligence import i18n, perf
 from notebook_intelligence.config import NBIConfig
 from notebook_intelligence.i18n import TranslationBundle
 from notebook_intelligence.ruleset import RuleContext
-from notebook_intelligence.util import ThreadSafeWebSocketConnector
+from notebook_intelligence.util import ThreadSafeWebSocketConnector, redact_env_secrets
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,36 @@ class UICommandCancelledError(RuntimeError):
 
 class UserInputCancelledError(RuntimeError):
     """Raised when pending interactive input cannot produce a result."""
+
+
+# Two retries after a failing round of tool calls; a model that keeps
+# sending a bad call would otherwise loop until RecursionError. The total
+# cap catches a model that resets the consecutive count with a harmless
+# successful call between retries.
+MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS = 3
+MAX_FAILED_TOOL_ROUNDS_PER_TURN = 6
+MAX_TOOL_ERROR_CHARS = 2000
+SKIPPED_TOOL_CALL_RESULT = "Error: skipped because an earlier tool call in this round failed."
+
+
+class _ToolCallFailed(Exception):
+    """Carries a tool's own exception out of its perf span, which marks
+    the span failed, so the dispatch loop can tell it from other errors."""
+
+    def __init__(self, error: Exception):
+        super().__init__(type(error).__name__)
+        self.error = error
+
+
+def _tool_error_result(error: Exception) -> str:
+    try:
+        text = f"Error: {type(error).__name__}: {error}"
+    except Exception:
+        text = f"Error: {type(error).__name__}"
+    text = redact_env_secrets(text)
+    if len(text) > MAX_TOOL_ERROR_CHARS:
+        text = text[:MAX_TOOL_ERROR_CHARS] + " ... [truncated]"
+    return text
 
 
 class RequestDataType(str, Enum):
@@ -979,8 +1009,12 @@ class ChatParticipant:
         tool_call_rounds = []
         # TODO overrides options arg
         options = {'tool_choice': tool_choice}
+        consecutive_failed_rounds = 0
+        failed_rounds = 0
+        failed_tool_names = []
 
         async def _tool_call_loop(tool_call_rounds: list):
+            nonlocal consecutive_failed_rounds, failed_rounds
             try:
                 if request.cancel_token.is_cancel_requested:
                     return
@@ -1017,6 +1051,7 @@ class ChatParticipant:
                     messages.append(message)
 
                 had_tool_call = len(tool_call_rounds) > 0
+                failed_tool_name = None
 
                 # handle first tool calls
                 while len(tool_call_rounds) > 0:
@@ -1027,6 +1062,17 @@ class ChatParticipant:
                     if "id" not in tool_call:
                         tool_call['id'] = uuid.uuid4().hex
                     tool_call_rounds = tool_call_rounds[1:]
+
+                    # Later calls may depend on the failed one (add a cell to
+                    # the notebook it should have created), so the model
+                    # decides what to run next instead.
+                    if failed_tool_name is not None:
+                        messages.append({
+                            "role": "tool",
+                            "content": SKIPPED_TOOL_CALL_RESULT,
+                            "tool_call_id": tool_call['id']
+                        })
+                        continue
 
                     tool_name = tool_call['function']['name']
                     tool_to_call = self._get_tool_by_name(tool_name)
@@ -1085,8 +1131,22 @@ class ChatParticipant:
                         if turn is not None
                         else contextlib.nullcontext()
                     )
-                    with span_cm:
-                        tool_call_response = await tool_to_call.handle_tool_call(request, response, tool_context, args)
+                    try:
+                        with span_cm:
+                            try:
+                                tool_call_response = await tool_to_call.handle_tool_call(request, response, tool_context, args)
+                            except (UserInputCancelledError, UICommandCancelledError):
+                                raise
+                            except Exception as error:
+                                raise _ToolCallFailed(error) from error
+                    except _ToolCallFailed as failure:
+                        # The model gets the failure as this tool's result,
+                        # so it can retry (e.g. with a missing argument).
+                        log.error("Tool '%s' raised an error", tool_name, exc_info=failure.error)
+                        tool_call_response = _tool_error_result(failure.error)
+                        failed_tool_name = tool_name
+                        if tool_name not in failed_tool_names:
+                            failed_tool_names.append(tool_name)
 
                     function_call_result_message = {
                         "role": "tool",
@@ -1097,6 +1157,19 @@ class ChatParticipant:
                     messages.append(function_call_result_message)
 
                 if had_tool_call:
+                    if failed_tool_name is None:
+                        consecutive_failed_rounds = 0
+                    else:
+                        consecutive_failed_rounds += 1
+                        failed_rounds += 1
+                    if (
+                        consecutive_failed_rounds >= MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS
+                        or failed_rounds >= MAX_FAILED_TOOL_ROUNDS_PER_TURN
+                    ):
+                        trans = i18n.response_bundle(response)
+                        response.stream(MarkdownData(trans.__("Stopped because tool calls kept failing (%1). You can check server logs for more details.", ", ".join(failed_tool_names))))
+                        response.finish()
+                        return
                     await _tool_call_loop(tool_call_rounds)
                     return
 
