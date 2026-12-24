@@ -16,6 +16,8 @@ import fnmatch
 from notebook_intelligence.util import (
     RENAME_NOTEBOOK_SUCCESS,
     SAVE_NOTEBOOK_SUCCESS,
+    created_path,
+    creation_failure_message,
     get_jupyter_root_dir,
     notebook_unavailable_error,
     redact_env_secrets,
@@ -478,7 +480,9 @@ async def create_new_python_file(code: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:create-new-file', {'code': code})
-    file_path = ui_cmd_response['path']
+    file_path = created_path(ui_cmd_response)
+    if file_path is None:
+        return creation_failure_message("the file", ui_cmd_response)
 
     return f"Created new Python file at {file_path}"
 
