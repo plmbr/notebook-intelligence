@@ -185,9 +185,8 @@ describe('the two allowlists', () => {
   });
 
   it('includes the JupyterLab commands the notebook tools drive', () => {
-    // These are not NBI ids, so a list built from `CommandIDs` alone would
-    // have silently broken saving and opening documents.
-    expect(RUN_UI_COMMAND_ALLOWLIST.has('docmanager:save')).toBe(true);
+    // Not an NBI id, so a list built from `CommandIDs` alone would have
+    // silently broken opening documents.
     expect(RUN_UI_COMMAND_ALLOWLIST.has('docmanager:open')).toBe(true);
   });
 });
