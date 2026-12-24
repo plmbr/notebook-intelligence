@@ -280,6 +280,7 @@ export type FeaturePolicyName =
   | 'claude_continue_conversation'
   | 'claude_code_tools'
   | 'claude_jupyter_ui_tools'
+  | 'claude_jupyter_extension_tools'
   | 'claude_setting_source_user'
   | 'claude_setting_source_project'
   | 'store_github_access_token'
@@ -594,6 +595,7 @@ export class NBIConfig {
       'claude_continue_conversation',
       'claude_code_tools',
       'claude_jupyter_ui_tools',
+      'claude_jupyter_extension_tools',
       'claude_setting_source_user',
       'claude_setting_source_project',
       'store_github_access_token',
