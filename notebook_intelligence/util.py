@@ -9,7 +9,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Set
+from typing import Any, Optional, Set
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.fernet import Fernet
@@ -755,3 +755,19 @@ def markdown_code_span(text: str) -> str:
     if text.startswith('`') or text.endswith('`'):
         text = f" {text} "
     return f"{fence}{text}{fence}"
+
+
+# Success answers of the rename-notebook and save-notebook frontend commands.
+RENAME_NOTEBOOK_SUCCESS = "Successfully renamed notebook"
+SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
+
+
+def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
+    """Tool text for a notebook UI command that did not confirm its edit.
+
+    The frontend answers `"void"` when the request's notebook is no longer
+    open, and an `Error: ...` string when it refused the command (#555).
+    """
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return ui_cmd_response
+    return f"Error: could not {action}. No notebook was found: it may have been closed, or none is open."
