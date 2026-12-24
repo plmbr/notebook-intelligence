@@ -33,13 +33,16 @@ import {
 
 import type { Cell } from '@jupyterlab/cells';
 import { CodeCell } from '@jupyterlab/cells';
+import { resolveCellIndex } from './cell-index';
+import { resolveUnlockedCell } from './cell-protection';
 import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
 import { runSingleCell } from './run-cell';
 import { runCellWithKernel } from './run-cell-kernel';
-import { ISharedNotebook } from '@jupyter/ydoc';
+import { applyCellTypeAndSourceEdit } from './cell-edit';
+import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
 
@@ -2225,10 +2228,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length);
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         return {
-          type: model.cells[args.cellIndex as number].cell_type,
-          source: model.cells[args.cellIndex as number].source
+          type: model.cells[cellIndex].cell_type,
+          source: model.cells[cellIndex].source
         };
       }
     });
@@ -2240,19 +2247,26 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-
-        const cellIndex = args.cellIndex as number;
-        const cellType = args.cellType as 'code' | 'markdown';
-        const cell = model.getCell(cellIndex);
-
-        model.deleteCell(cellIndex);
-        model.insertCell(cellIndex, {
-          cell_type: cellType,
-          metadata: cell.metadata,
-          source: args.source as string
-        });
-
-        return true;
+        return applyCellTypeAndSourceEdit(
+          {
+            cells: model.cells,
+            transact: fn => model.transact(fn),
+            deleteCell: index => model.deleteCell(index),
+            insertCell: (index, cell) =>
+              model.insertCell(index, cell as SharedCell.Cell),
+            // JupyterLab refuses a type change here too.
+            isPendingInput: index => {
+              const cellWidget = np.content.widgets[index];
+              return (
+                cellWidget instanceof CodeCell &&
+                cellWidget.outputArea.pendingInput
+              );
+            }
+          },
+          args.cellIndex,
+          args.cellType,
+          args.source
+        );
       }
     });
 
@@ -2274,7 +2288,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveCellIndex(
+          args.cellIndex,
+          np.content.widgets.length
+        );
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         const cell = np.content.widgets[cellIndex];
 
@@ -2295,7 +2315,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length, {
+          forInsert: true,
+          outcome: 'No cell was inserted.'
+        });
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
         const cellType = args.cellType as 'code' | 'markdown';
 
         model.insertCell(cellIndex, {
@@ -2315,7 +2341,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveUnlockedCell(
+          model.cells,
+          args.cellIndex,
+          'delete'
+        );
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         model.deleteCell(cellIndex);
 

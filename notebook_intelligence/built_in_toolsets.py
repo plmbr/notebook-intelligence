@@ -20,7 +20,9 @@ from notebook_intelligence.util import (
     SAVE_NOTEBOOK_SUCCESS,
     created_path,
     creation_failure_message,
+    describe_cell_edit_result,
     get_jupyter_root_dir,
+    is_cell_index_error,
     notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
@@ -403,6 +405,8 @@ async def get_cell_output(
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": cell_index})
     if ui_cmd_response is False:
         return NOTEBOOK_NOT_FOUND_ERROR
+    if is_cell_index_error(ui_cmd_response):
+        return ui_cmd_response
     if ui_cmd_response == "":
         return EMPTY_CELL_OUTPUT
 
@@ -415,7 +419,7 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or code source
     """
     response = args["response"]
@@ -423,7 +427,8 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
     if ui_cmd_response is False:
         return NOTEBOOK_NOT_FOUND_ERROR
 
-    return str(ui_cmd_response)
+    text, _ = describe_cell_edit_result(ui_cmd_response)
+    return text
 
 @nbapi.auto_approve
 @nbapi.tool
