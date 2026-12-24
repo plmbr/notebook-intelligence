@@ -31,12 +31,14 @@ import {
   WidgetType
 } from '@codemirror/view';
 
-import { Cell, CodeCell } from '@jupyterlab/cells';
+import type { Cell } from '@jupyterlab/cells';
+import { CodeCell } from '@jupyterlab/cells';
 import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
-import { runCellIndexError, runSingleCell } from './run-cell';
+import { runSingleCell } from './run-cell';
+import { runCellWithKernel } from './run-cell-kernel';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2115,17 +2117,18 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       }
     });
 
-    // Resolve the notebook a cell-targeting command should operate on.
+    // Resolve the notebook a cell, save or rename command should operate on.
     //
     // When the chat sidebar dispatches a RunUICommand on behalf of the
-    // agent it injects `notebookPath` — the notebook that was active at
-    // chat-request time. We look that one up via the doc manager so the
-    // command keeps targeting the right notebook even after the user
-    // switches tabs mid-task. If a `notebookPath` was supplied but no
-    // longer resolves (target tab was closed, or the notebook was
-    // renamed), we *do not* silently fall through to `currentWidget` —
-    // that would let the agent mutate a different notebook than it
-    // believed it was operating on. Surface the error and bail.
+    // agent it injects `notebookPath`: the notebook the request is working
+    // on (see NOTEBOOK_TARGETED_COMMAND_IDS). We look that one up via the
+    // doc manager so the command keeps targeting the right notebook even
+    // after the user switches tabs mid-task. If a `notebookPath` was
+    // supplied but no longer resolves (target tab was closed, or the
+    // notebook was renamed outside the request), we *do not* silently fall
+    // through to `currentWidget`, since that would let the agent mutate a
+    // different notebook than it believed it was operating on. Surface the
+    // error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no
     // `notebookPath`; the current widget is the intended target and the
@@ -2326,13 +2329,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        const indexError = runCellIndexError(
-          args.cellIndex,
-          np.content.widgets.length
-        );
-        if (indexError) {
-          return indexError;
-        }
+        const sessionContext = np.sessionContext;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
@@ -2341,40 +2338,60 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         // is on while the agent is running.
         const actions = NotebookActions as Partial<typeof NotebookActions> &
           Pick<typeof NotebookActions, 'run'>;
-        const cellIndex = args.cellIndex as number;
-        const targetCell = np.content.widgets[cellIndex];
-        const result = await runSingleCell<Notebook, Cell>(
-          np.content,
-          cellIndex,
+        return runCellWithKernel(
           {
-            runCells: actions.runCells
-              ? (notebook, cells) =>
-                  actions.runCells!(notebook, cells, np.sessionContext)
-              : undefined,
-            run: notebook => NotebookActions.run(notebook, np.sessionContext),
-            isCodeCell: cell => cell.model.type === 'code',
-            executionCount: cell =>
-              cell.isDisposed || !(cell instanceof CodeCell)
-                ? null
-                : cell.model.executionCount,
-            onExecutionScheduled: listener => {
-              const slot = (
-                _: unknown,
-                args: { notebook: Notebook; cell: Cell }
-              ) => listener(args.cell);
-              NotebookActions.executionScheduled.connect(slot);
-              return () => NotebookActions.executionScheduled.disconnect(slot);
+            get hasNoKernel() {
+              return sessionContext.hasNoKernel;
+            },
+            // The document context starts the session's initialization once
+            // it has read the kernelspec, so wait for that first.
+            initialize: async () => {
+              await np.context.ready;
+              return sessionContext.initialize();
+            },
+            startKernel: () => sessionContext.startKernel()
+          },
+          () => np.content.widgets,
+          args.cellIndex,
+          cell => cell.model.type === 'code',
+          async cellIndex => {
+            const targetCell = np.content.widgets[cellIndex];
+            const result = await runSingleCell<Notebook, Cell>(
+              np.content,
+              cellIndex,
+              {
+                runCells: actions.runCells
+                  ? (notebook, cells) =>
+                      actions.runCells!(notebook, cells, sessionContext)
+                  : undefined,
+                run: notebook => NotebookActions.run(notebook, sessionContext),
+                isCodeCell: cell => cell.model.type === 'code',
+                executionCount: cell =>
+                  cell.isDisposed || !(cell instanceof CodeCell)
+                    ? null
+                    : cell.model.executionCount,
+                onExecutionScheduled: listener => {
+                  const slot = (
+                    _: unknown,
+                    args: { notebook: Notebook; cell: Cell }
+                  ) => listener(args.cell);
+                  NotebookActions.executionScheduled.connect(slot);
+                  return () =>
+                    NotebookActions.executionScheduled.disconnect(slot);
+                }
+              }
+            );
+            // runCells leaves the active cell alone, so JupyterLab scrolls
+            // back to the user's cell; bring the one the agent ran into view.
+            // scrollToItem only scrolls: scrollToCell would activate the cell
+            // and move focus into its editor, away from whatever the user is
+            // doing.
+            if (!np.isDisposed && !targetCell.isDisposed) {
+              void np.content.scrollToItem(cellIndex, 'smart');
             }
+            return result;
           }
         );
-        // runCells leaves the active cell alone, so JupyterLab scrolls back
-        // to the user's cell; bring the one the agent ran into view.
-        // scrollToItem only scrolls: scrollToCell would activate the cell and
-        // move focus into its editor, away from whatever the user is doing.
-        if (!np.isDisposed && !targetCell.isDisposed) {
-          void np.content.scrollToItem(cellIndex, 'smart');
-        }
-        return result;
       }
     });
 

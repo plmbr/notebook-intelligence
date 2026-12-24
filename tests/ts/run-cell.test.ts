@@ -1,6 +1,7 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
-import { runCellIndexError, runSingleCell } from '../../src/run-cell';
+import { runSingleCell } from '../../src/run-cell';
+import { runCellIndexError } from '../../src/run-cell-kernel';
 
 type FakeCell = {
   id: string;

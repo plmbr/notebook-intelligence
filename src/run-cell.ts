@@ -1,25 +1,9 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
 // Decisions for the agent's `run-cell` tool, kept free of JupyterLab
-// imports so they can be tested without a notebook.
-
-export function runCellIndexError(
-  cellIndex: unknown,
-  cellCount: number
-): string | null {
-  if (
-    typeof cellIndex === 'number' &&
-    Number.isInteger(cellIndex) &&
-    cellIndex >= 0 &&
-    cellIndex < cellCount
-  ) {
-    return null;
-  }
-  if (cellCount === 0) {
-    return 'Error: the notebook has no cells. No cell was run.';
-  }
-  return `Error: cell_index must be an integer from 0 to ${cellCount - 1}, not ${String(cellIndex)}. No cell was run.`;
-}
+// imports so they can be tested without a notebook. The index is checked,
+// and a kernel started if needed, by `runCellWithKernel` in
+// run-cell-kernel.ts before `runSingleCell` runs the cell.
 
 export interface IRunCellResult {
   cellIndex: number;

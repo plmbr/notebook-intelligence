@@ -8,6 +8,7 @@ import notebook_intelligence.api as nbapi
 from notebook_intelligence.api import BuiltinToolset
 from notebook_intelligence.i18n import TranslationBundle
 from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
+from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
 from pathlib import Path
 import subprocess
 import shlex
@@ -17,6 +18,8 @@ import fnmatch
 from notebook_intelligence.util import (
     RENAME_NOTEBOOK_SUCCESS,
     SAVE_NOTEBOOK_SUCCESS,
+    created_path,
+    creation_failure_message,
     get_jupyter_root_dir,
     notebook_unavailable_error,
     redact_env_secrets,
@@ -353,6 +356,8 @@ async def get_number_of_cells(**args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-number-of-cells', {})
+    if ui_cmd_response is False:
+        return NOTEBOOK_NOT_FOUND_ERROR
 
     return str(ui_cmd_response)
 
@@ -366,6 +371,8 @@ async def get_cell_type_and_source(cell_index: int, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-type-and-source', {"cellIndex": cell_index })
+    if ui_cmd_response is False:
+        return NOTEBOOK_NOT_FOUND_ERROR
 
     return str(ui_cmd_response)
 
@@ -394,6 +401,10 @@ async def get_cell_output(
         return "Error: limit must be a positive integer"
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": cell_index})
+    if ui_cmd_response is False:
+        return NOTEBOOK_NOT_FOUND_ERROR
+    if ui_cmd_response == "":
+        return EMPTY_CELL_OUTPUT
 
     return _bounded_cell_output(ui_cmd_response, offset=offset, limit=limit)
 
@@ -409,6 +420,8 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": cell_index, "cellType": cell_type, "source": source})
+    if ui_cmd_response is False:
+        return NOTEBOOK_NOT_FOUND_ERROR
 
     return str(ui_cmd_response)
 
@@ -483,7 +496,9 @@ async def create_new_python_file(code: str, **args) -> str:
     """
     response = args["response"]
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:create-new-file', {'code': code})
-    file_path = ui_cmd_response['path']
+    file_path = created_path(ui_cmd_response)
+    if file_path is None:
+        return creation_failure_message("the file", ui_cmd_response)
 
     return f"Created new Python file at {file_path}"
 
