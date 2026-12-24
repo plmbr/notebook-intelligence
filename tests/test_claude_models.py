@@ -1,5 +1,6 @@
 """Tests for Claude model fetching and caching in notebook_intelligence.claude."""
 
+import json
 from unittest.mock import ANY, Mock, patch, MagicMock
 
 import pytest
@@ -9,9 +10,11 @@ import pytest
 def clear_cache():
     """Clear the model cache (and its endpoint marker) around each test."""
     import notebook_intelligence.claude as claude_module
+    claude_module.reset_claude_model_backoff()
     claude_module._claude_models_cache.clear()
     claude_module._claude_models_cache_endpoint = None
     yield
+    claude_module.reset_claude_model_backoff()
     claude_module._claude_models_cache.clear()
     claude_module._claude_models_cache_endpoint = None
 
@@ -70,6 +73,357 @@ class TestGetContextWindow:
     def test_falls_back_on_exception(self, mock_get_model_info):
         from notebook_intelligence.claude import _get_context_window
         assert _get_context_window("unknown-model") == 200000
+
+
+@pytest.fixture
+def managed_file(monkeypatch, tmp_path):
+    for alias in ("SONNET", "OPUS", "HAIKU", "FABLE"):
+        monkeypatch.delenv(f"ANTHROPIC_DEFAULT_{alias}_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    path = tmp_path / "managed-settings.json"
+    monkeypatch.setattr("notebook_intelligence.claude._MANAGED_SETTINGS_PATHS", (str(path),))
+    return path
+
+
+def test_managed_models_override_cached_api_and_saved_choices(managed_file, mock_nbi_config):
+    from notebook_intelligence import claude
+
+    claude._claude_models_cache.append({"id": "old"})
+    managed_file.write_text(json.dumps({
+        "availableModels": ["custom", "sonnet"],
+        "env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "enterprise-sonnet"},
+    }))
+    mock_nbi_config.set("claude_settings", {
+        "chat_model": "old", "inline_chat_model": "sonnet", "inline_completion_model": "old",
+    })
+    with patch.object(claude, "_create_anthropic_client") as client:
+        assert [m["id"] for m in claude.fetch_claude_models()] == ["custom", "sonnet"]
+        assert claude.get_claude_models() == claude.fetch_claude_models()
+        client.assert_not_called()
+        assert claude.ClaudeChatModel("sonnet").id == "enterprise-sonnet"
+        assert claude.ClaudeCodeInlineCompletionModel("").id == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+    settings = mock_nbi_config.claude_settings
+    assert settings["chat_model"] == settings["inline_completion_model"] == ""
+    assert settings["inline_chat_model"] == "sonnet"
+    assert mock_nbi_config.get("claude_settings")["chat_model"] == "old"
+
+
+def test_managed_aliases_keep_picker_ids_and_use_api_defaults(managed_file):
+    from notebook_intelligence import claude
+
+    aliases = ["sonnet", "haiku", "opus"]
+    managed_file.write_text(json.dumps({"availableModels": aliases}))
+    assert [m["id"] for m in claude.get_claude_models()] == aliases
+    with patch.object(claude, "_create_anthropic_client"):
+        assert claude.ClaudeChatModel("sonnet").id == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeCodeInlineCompletionModel("haiku").id == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        assert claude.ClaudeChatModel("opus").id == "claude-opus-5-5"
+
+
+def test_managed_api_pins_preserve_cross_tier_selections(managed_file, mock_nbi_config):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({
+        "availableModels": ["sonnet", "haiku"],
+        "env": {"ANTHROPIC_DEFAULT_HAIKU_MODEL": "enterprise-haiku"},
+    }))
+    mock_nbi_config.set_feature_policies({}, {
+        "claude_chat_model": "sonnet",
+        "claude_inline_chat_model": "enterprise-haiku",
+        "claude_inline_completion_model": claude.CLAUDE_DEFAULT_CHAT_MODEL,
+    })
+    settings = mock_nbi_config.claude_settings
+    assert settings["chat_model"] == "sonnet"
+    assert settings["inline_chat_model"] == "haiku"
+    assert settings["inline_completion_model"] == claude.CLAUDE_DEFAULT_CHAT_MODEL
+    with patch.object(claude, "_create_anthropic_client"):
+        assert claude.ClaudeChatModel(settings["inline_chat_model"]).id == "enterprise-haiku"
+        assert claude.ClaudeChatModel("enterprise-haiku").id == "enterprise-haiku"
+        sonnet = claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeCodeInlineCompletionModel(sonnet).id == sonnet
+
+
+@pytest.mark.parametrize("contents", ['{"availableModels": []}', '{"permissions":'])
+def test_default_still_works_without_named_choices(managed_file, contents):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(contents)
+    with patch.object(claude, "_create_anthropic_client") as client:
+        assert claude.fetch_claude_models() == []
+        client.assert_not_called()
+        assert claude.ClaudeChatModel("").id == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeCodeInlineCompletionModel("").id == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        assert claude.ClaudeChatModel("old").id == claude.CLAUDE_DEFAULT_CHAT_MODEL
+    if contents.endswith(":"):
+        assert claude.claude_bypass_disabled_by_managed_settings()
+
+
+def test_default_is_remapped_only_when_enforced(managed_file):
+    from notebook_intelligence import claude
+
+    settings = {"availableModels": ["custom", "opus"]}
+    managed_file.write_text(json.dumps(settings))
+    with patch.object(claude, "_create_anthropic_client"):
+        assert claude.ClaudeChatModel("").id == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        settings["enforceAvailableModels"] = True
+        managed_file.write_text(json.dumps(settings))
+        assert claude.ClaudeChatModel("").id == "custom"
+
+
+def test_extended_context_and_alias_precedence(managed_file, monkeypatch):
+    from notebook_intelligence import claude
+
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "server-sonnet")
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "server-opus")
+    managed_file.write_text(json.dumps({
+        "availableModels": ["sonnet[1m]", "opus[1m]"],
+        "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "file-opus[1m]"},
+    }))
+    models = claude.get_claude_models()
+    assert [m["id"] for m in models] == ["sonnet[1m]", "opus[1m]"]
+    assert all(m["context_window"] == 1_000_000 for m in models)
+    with patch.object(claude, "_create_anthropic_client"):
+        model = claude.ClaudeChatModel("sonnet[1m]")
+        assert model.id == "server-sonnet"
+        assert model.context_window == 1_000_000
+        assert claude.ClaudeChatModel("opus[1m]").id == "file-opus"
+        managed_file.unlink()
+        assert claude.ClaudeChatModel("sonnet[1m]").id == "server-sonnet"
+
+
+@pytest.mark.parametrize("entries, selected, allowed", [
+    (["sonnet"], "claude-sonnet-5", True),
+    (["opus"], "claude-opus-4-1", True),
+    (["opus[1m]"], "claude-opus-4-1[1m]", True),
+    (["claude-opus-4-1"], "claude-opus-4-1-20250805", True),
+    (["claude-opus-4-1"], "claude-opus-4-10", False),
+    (["opus", "claude-opus-4-1"], "claude-opus-4-6", False),
+    (["opus"], "claude-haiku-4-5", False),
+])
+def test_managed_matching_for_picker_and_api(managed_file, mock_nbi_config, entries, selected, allowed):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({"availableModels": entries}))
+    mock_nbi_config.set("claude_settings", {"chat_model": selected})
+    assert mock_nbi_config.claude_settings["chat_model"] == (selected if allowed else "")
+    with patch.object(claude, "_create_anthropic_client"):
+        expected = selected.removesuffix("[1m]") if allowed else claude.CLAUDE_DEFAULT_CHAT_MODEL
+        assert claude.ClaudeChatModel(selected).id == expected
+
+
+@pytest.mark.parametrize("entry,selected", [
+    ("opus", "opus[1m]"),
+    ("opus[1m]", "opus"),
+    ("claude-opus-4-1", "claude-opus-4-1[1m]"),
+    ("claude-opus-4-1[1m]", "claude-opus-4-1"),
+    ("claude-opus-4[1m]", "claude-opus-4-1"),
+    ("claude-opus-4", "claude-opus-4-1[1m]"),
+])
+def test_matching_preserves_selected_context_variant(managed_file, mock_nbi_config, entry, selected):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({"availableModels": [entry]}))
+    mock_nbi_config.set("claude_settings", {"chat_model": selected})
+    assert mock_nbi_config.claude_settings["chat_model"] == selected
+    with patch.object(claude, "_create_anthropic_client"):
+        model = claude.ClaudeChatModel(selected)
+        assert "[1m]" not in model.id
+        assert model.context_window == (1_000_000 if selected.endswith("[1m]") else 200_000)
+
+
+def _catalog(*ids):
+    return Mock(data=[Mock(id=i, display_name=i, max_input_tokens=200000) for i in ids])
+
+
+@pytest.fixture
+def catalog_clock(monkeypatch):
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr("notebook_intelligence.claude.time", clock)
+    return clock.monotonic
+
+
+def _http_error(status):
+    error = Exception("catalog unavailable")
+    error.status_code = status
+    return error
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_unavailable_catalog_does_not_delay_each_completion(managed_file, catalog_clock, status):
+    from notebook_intelligence import claude
+
+    url = "https://gateway.example.com"
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        api.api_key = "test"
+        catalog = api.with_options.return_value.models.list
+        catalog.side_effect = [_http_error(status), _catalog("claude-haiku-4-6")]
+        token = Mock(is_cancel_requested=False)
+        for _ in range(2):
+            model = claude.ClaudeCodeInlineCompletionModel("haiku", base_url=url)
+            for _ in range(10):
+                model.inline_completions("", "", "python", "test.ipynb", None, token)
+            catalog_clock.return_value += 3600
+        catalog.assert_called_once()
+        assert api.messages.create.call_count == 20
+        assert api.messages.create.call_args.kwargs["model"] == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        claude.fetch_claude_models(base_url=url)
+        api.models.list.assert_not_called()
+        # A different credential must be able to discover models immediately.
+        other = claude.ClaudeChatModel("haiku", api_key="other", base_url=url)
+        assert other._request_model_id() == "claude-haiku-4-6"
+        assert catalog.call_count == 2
+
+
+@pytest.mark.parametrize("error", [ConnectionError(), _http_error(429), _http_error(503)])
+def test_background_failure_backs_off_direct_lookups(managed_file, catalog_clock, error):
+    from notebook_intelligence import claude
+
+    url = "https://gateway.example.com"
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        api.models.list.side_effect = error
+        claude.fetch_claude_models(base_url=url)
+        catalog = api.with_options.return_value.models.list
+        catalog.return_value = _catalog("claude-sonnet-4-6")
+        model = claude.ClaudeChatModel("sonnet", base_url=url)
+        catalog_clock.return_value += 59
+        assert model._request_model_id() == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        catalog.assert_not_called()
+        catalog_clock.return_value += 1
+        assert model._request_model_id() == "claude-sonnet-4-6"
+        catalog.assert_called_once()
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_gateway_alias_retries_then_prefers_minor_version_over_date(managed_file, managed, catalog_clock):
+    from notebook_intelligence import claude
+
+    if managed:
+        managed_file.write_text('{"availableModels": ["opus"]}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        catalog = api.with_options.return_value.models.list
+        newest = "claude-opus-4-5-20251101"
+        catalog.side_effect = [TimeoutError(), _catalog("claude-opus-4-20250514", newest)]
+        model = claude.ClaudeChatModel("opus", base_url="https://gateway.example.com")
+        catalog.assert_not_called()
+        fallback = claude._CLAUDE_API_DEFAULTS["opus"]
+        for elapsed, expected in [(0, fallback), (59, fallback), (1, newest), (60, newest)]:
+            catalog_clock.return_value += elapsed
+            model.completions([], response=Mock())
+            assert api.messages.stream.call_args.kwargs["model"] == expected
+        assert catalog.call_count == 2
+
+
+def test_unmanaged_alias_reuses_server_environment_catalog(monkeypatch):
+    from notebook_intelligence import claude
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example.com")
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL", raising=False)
+    with patch.object(claude, "_create_anthropic_client") as client:
+        client.return_value.models.list.return_value = _catalog("claude-sonnet-4-6")
+        claude.fetch_claude_models()
+        model = claude.ClaudeChatModel("sonnet")
+        assert model._request_model_id() == "claude-sonnet-4-6"
+        client.return_value.with_options.assert_not_called()
+
+
+def test_retry_after_busy_catalog_ignores_other_endpoint(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": ["sonnet"]}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        catalog = client.return_value.with_options.return_value.models.list
+        catalog.return_value = _catalog("claude-sonnet-4-5")
+        claude._claude_models_cache_endpoint = (None, "https://old.example.com")
+        claude._claude_models_cache.append({"id": "claude-sonnet-4-1"})
+        model = claude.ClaudeCodeInlineCompletionModel("sonnet", base_url="https://gateway.example.com")
+        with claude._claude_models_fetch_lock:
+            assert model._request_model_id() == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        catalog.assert_not_called()
+        assert model._request_model_id() == "claude-sonnet-4-5"
+        catalog.assert_called_once()
+
+
+@pytest.mark.parametrize("selection", ["", "claude-sonnet-4"])
+def test_listed_prefix_stays_within_allowed_version(managed_file, selection, catalog_clock):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": ["claude-sonnet-4"], "enforceAvailableModels": true}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        catalog = api.with_options.return_value.models.list
+        catalog.side_effect = [TimeoutError(), _catalog(
+            "claude-sonnet-5", "claude-sonnet-40", "claude-sonnet-4-5", "claude-sonnet-4-10",
+        )]
+        model = claude.ClaudeChatModel(selection)
+        catalog.assert_not_called()
+        for expected in ["claude-sonnet-4-6", "claude-sonnet-4-10"]:
+            catalog_clock.return_value += 60
+            model.completions([], response=Mock())
+            assert api.messages.stream.call_args.kwargs["model"] == expected
+
+
+@pytest.mark.parametrize("settings", [
+    {"availableModels": ["sonnet"]},
+    {"availableModels": ["claude-sonnet-5"], "availableModelsMatch": "exact"},
+])
+def test_full_id_pin_skips_gateway_discovery(managed_file, settings):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps(settings))
+    with patch.object(claude, "_create_anthropic_client") as client:
+        model = claude.ClaudeChatModel("claude-sonnet-5", base_url="https://gateway.example.com")
+        model.completions([], response=Mock())
+        assert client.return_value.messages.stream.call_args.kwargs["model"] == "claude-sonnet-5"
+        client.return_value.with_options.assert_not_called()
+
+
+def test_exact_matching_does_not_accept_version_extensions(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({
+        "availableModels": ["claude-opus-4-1"],
+        "availableModelsMatch": "exact",
+    }))
+    assert claude.managed_claude_models().match("claude-opus-4-1-20250805") == ""
+
+
+def test_managed_custom_endpoint_uses_only_same_family(managed_file, monkeypatch):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": ["sonnet"]}')
+    url = "https://gateway.example.com"
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        catalog = api.with_options.return_value.models.list
+        catalog.return_value.data = [
+            Mock(id="claude-opus-4-1", display_name="Opus", max_input_tokens=200000),
+            Mock(id="claude-sonnet-4-6", display_name="Sonnet", max_input_tokens=200000),
+        ]
+        model = claude.ClaudeChatModel("sonnet", base_url=url)
+        catalog.assert_not_called()
+        model.completions([], response=Mock())
+        assert api.messages.stream.call_args.kwargs["model"] == "claude-sonnet-4-6"
+        assert claude.ClaudeCodeInlineCompletionModel("", base_url=url).id == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        model.completions([], response=Mock())
+        catalog.assert_called_once()
+        monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "pinned")
+        assert claude.ClaudeChatModel("sonnet", base_url=url).id == "pinned"
+    assert [m["id"] for m in claude.get_claude_models()] == ["sonnet"]
+
+
+def test_permissions_only_uses_api(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"permissions": {"defaultMode": "plan"}}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        client.return_value.models.list.return_value.data = []
+        claude.fetch_claude_models()
+        client.return_value.models.list.assert_called_once()
+    assert claude.claude_managed_default_permission_mode() == "plan"
 
 
 class TestFetchClaudeModels:

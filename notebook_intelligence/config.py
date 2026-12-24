@@ -189,7 +189,18 @@ class NBIConfig:
         resolved = apply_string_overrides(
             resolved, self._string_overrides, CLAUDE_SETTINGS_OVERRIDES
         )
-        return clamp_inline_chat_model(resolved, self._string_overrides)
+        resolved = clamp_inline_chat_model(resolved, self._string_overrides)
+        # Keep stale selections out of both the picker and the CLI options.
+        from notebook_intelligence.claude import managed_claude_models
+        managed = managed_claude_models()
+        if managed is not None:
+            for key in ("chat_model", "inline_chat_model", "inline_completion_model"):
+                value = resolved.get(key)
+                if key == "inline_completion_model" and value in ("none", "inherit"):
+                    continue
+                if value:
+                    resolved[key] = managed.match(value)
+        return resolved
 
     @property
     def acp_settings(self):
