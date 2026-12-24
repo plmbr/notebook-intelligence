@@ -561,11 +561,15 @@ class ManagedClaudeModels:
         name = _strip_context_suffix(selected)
         for entry in self.ids:
             key = _strip_context_suffix(entry)
-            if name == key or name == self.overrides.get(key, _CLAUDE_API_DEFAULTS.get(key)):
-                return entry
+            # Match without the context modifier, but keep the user's variant
+            # and any explicit version pin when passing the selection to the CLI.
+            if name == key:
+                return selected
             if key in _CLAUDE_API_DEFAULTS:
                 if name.startswith(f"claude-{key}-"):
                     return selected
+                if name == self.overrides.get(key):
+                    return key + selected[len(name):]
             elif not self.exact and name.startswith(key + "-"):
                 return selected
         return ""
@@ -958,7 +962,7 @@ def get_claude_models() -> list[dict]:
 def _endpoint_identity(api_key: str = None, base_url: str = None) -> tuple:
     return (
         _normalize_anthropic_credential(api_key),
-        _normalize_anthropic_credential(base_url),
+        _resolve_effective_credential(base_url, "ANTHROPIC_BASE_URL"),
     )
 
 
@@ -970,63 +974,67 @@ def _model_version_key(model_id: str) -> tuple:
     the extracted number sequences instead ([4, 6] < [4, 10] < [5]),
     with the id itself as a deterministic tiebreak.
     """
-    return ([int(part) for part in re.findall(r"\d+", model_id)], model_id)
+    # A snapshot date breaks ties within a version. It is not a minor
+    # version (Opus 4-20250514 predates Opus 4-5-20251101).
+    version = re.sub(r"-[0-9]{8}$", "", model_id)
+    return ([int(part) for part in re.findall(r"\d+", version)], model_id)
 
 
 def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None, base_url: str = None,
                           *, selected: str = "", request_client=None) -> str:
-    """Pick a default model id, validated against the fetched model list.
-
-    The ``CLAUDE_DEFAULT_*`` constants name current first-party aliases,
-    but a custom ``base_url`` can front an endpoint that serves a
-    different catalog. When the model cache holds this endpoint's
-    catalog, prefer the constant only if the endpoint actually lists it;
-    otherwise fall back to the newest id in the same tier
-    (``claude-sonnet``/``claude-haiku`` prefix), then to the first
-    listed model. When the cache is empty — or was fetched from a
-    *different* endpoint (credentials changed, refresh still in flight)
-    — trust the constant rather than another endpoint's catalog, and
-    trigger a background refresh so later resolutions converge on this
-    endpoint's catalog.
-    """
+    """Resolve a direct API model, deferring optional discovery until a request."""
     managed = managed_claude_models()
+    choice = selected
     if managed is not None:
         choice = managed.match(selected)
         if not choice:
             # Default remains available even with an empty allowlist.
             choice = tier_prefix.removeprefix("claude-")
-            if managed.enforce_default and managed.ids:
-                choice = managed.match(managed.overrides.get(choice, preferred)) or managed.ids[0]
-        name = _strip_context_suffix(choice)
-        if name not in _CLAUDE_API_DEFAULTS:
-            return name
-        if name in managed.overrides:
-            return managed.overrides[name]
-        preferred = _CLAUDE_API_DEFAULTS[name]
-        tier_prefix = f"claude-{name}"
-        base_url = _resolve_effective_credential(base_url, "ANTHROPIC_BASE_URL")
-        if _is_first_party_anthropic_endpoint(base_url):
-            return preferred
-    elif selected:
-        # A user may have saved a CLI alias while the list was in effect.
-        name = _strip_context_suffix(selected)
-        if name in _CLAUDE_API_DEFAULTS:
-            var = f"ANTHROPIC_DEFAULT_{name.upper()}_MODEL"
-            target = _normalize_anthropic_credential(os.environ.get(var))
-            return _strip_context_suffix(target) if target else _CLAUDE_API_DEFAULTS[name]
-        return name
+            if managed.enforce_default and managed.ids and not managed.match(choice):
+                target = managed.overrides.get(choice, preferred)
+                choice = managed.match(target) or managed.ids[0]
 
     endpoint = _endpoint_identity(api_key, base_url)
-    if managed is not None and _claude_models_cache_endpoint != endpoint:
-        # Never block the settings panel or constructors on a gateway. Only
-        # an actual Messages request with an unpinned alias needs discovery.
+    prefix = None
+    if choice:
+        name = _strip_context_suffix(choice)
+        if name in _CLAUDE_API_DEFAULTS:
+            var = f"ANTHROPIC_DEFAULT_{name.upper()}_MODEL"
+            target = managed.overrides.get(name) if managed else os.environ.get(var)
+            if target and target.strip():
+                return _strip_context_suffix(target.strip())
+            preferred = _CLAUDE_API_DEFAULTS[name]
+            tier_prefix = f"claude-{name}"
+            if _is_first_party_anthropic_endpoint(endpoint[1]):
+                return preferred
+        elif (
+            managed and not managed.exact
+            and re.fullmatch(r"claude-(?:sonnet|opus|haiku|fable)-[0-9]{1,3}(?:-[0-9]{1,3})?", name)
+            and any(_strip_context_suffix(entry) == name for entry in managed.ids)
+        ):
+            # Only expand a listed version prefix. A concrete user pin under
+            # a broader family or prefix must never drift to another version.
+            prefix = name
+            tier_prefix = name
+            # Keep offline fallbacks inside the allowed prefix. Other version
+            # IDs can themselves be valid API aliases on the configured server.
+            preferred = {
+                "claude-sonnet-4": "claude-sonnet-4-6",
+                "claude-opus-4": "claude-opus-4-6",
+                "claude-haiku-4": CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL,
+            }.get(name, name)
+        else:
+            return name
+
+    if choice and _claude_models_cache_endpoint != endpoint:
+        # Constructors must not issue network requests.
         if request_client is None:
             return preferred
         _fetch_api_models(api_key, base_url, request_client=request_client)
     models = _claude_models_cache
     endpoint_matches = _claude_models_cache_endpoint == endpoint
     if not models or not endpoint_matches:
-        if managed is None and not endpoint_matches and _claude_models_cache_endpoint is not None:
+        if not choice and not endpoint_matches and _claude_models_cache_endpoint is not None:
             # Unmanaged startup already schedules discovery. Refresh on endpoint changes.
             threading.Thread(
                 target=fetch_claude_models,
@@ -1036,14 +1044,16 @@ def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None,
             ).start()
         return preferred
     ids = [m["id"] for m in models if isinstance(m.get("id"), str)]
-    if preferred in ids:
+    if prefix and prefix in ids:
+        return prefix
+    if not prefix and preferred in ids:
         return preferred
     tier_matches = sorted(
         (i for i in ids if i.startswith(tier_prefix + "-")), key=_model_version_key
     )
     if tier_matches:
         fallback = tier_matches[-1]
-    elif ids and managed is None:
+    elif ids and not choice:
         fallback = ids[0]
     else:
         return preferred
@@ -1362,8 +1372,10 @@ class _ClaudeAPIModel:
         resolve = partial(resolve_default_model, preferred, tier, api_key, base_url, selected=selected)
         self._set_model_info(resolve())
         self._client = _create_anthropic_client(api_key, base_url)
-        endpoint = _resolve_effective_credential(base_url, "ANTHROPIC_BASE_URL")
-        if not _is_first_party_anthropic_endpoint(endpoint) and managed_claude_models() is not None:
+        self._catalog_endpoint = _endpoint_identity(api_key, base_url)
+        if self._catalog_endpoint != _claude_models_cache_endpoint and (
+            managed_claude_models() is not None or _strip_context_suffix(selected or "") in _CLAUDE_API_DEFAULTS
+        ):
             self._resolve_for_request = partial(resolve, request_client=self._client)
 
     def _set_model_info(self, model_id):
@@ -1375,7 +1387,10 @@ class _ClaudeAPIModel:
     def _request_model_id(self):
         if self._resolve_for_request is not None:
             self._set_model_info(self._resolve_for_request())
-            self._resolve_for_request = None
+            # A timeout or a busy fetch lock leaves the cache unstamped.
+            # Let the next request retry or use another caller's result.
+            if _claude_models_cache_endpoint == self._catalog_endpoint:
+                self._resolve_for_request = None
         return self._model_id
 
     @property

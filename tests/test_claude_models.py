@@ -133,7 +133,7 @@ def test_managed_api_pins_preserve_cross_tier_selections(managed_file, mock_nbi_
     settings = mock_nbi_config.claude_settings
     assert settings["chat_model"] == "sonnet"
     assert settings["inline_chat_model"] == "haiku"
-    assert settings["inline_completion_model"] == "sonnet"
+    assert settings["inline_completion_model"] == claude.CLAUDE_DEFAULT_CHAT_MODEL
     with patch.object(claude, "_create_anthropic_client"):
         assert claude.ClaudeChatModel(settings["inline_chat_model"]).id == "enterprise-haiku"
         assert claude.ClaudeChatModel("enterprise-haiku").id == "enterprise-haiku"
@@ -190,6 +190,7 @@ def test_extended_context_and_alias_precedence(managed_file, monkeypatch):
 
 
 @pytest.mark.parametrize("entries, selected, allowed", [
+    (["sonnet"], "claude-sonnet-5", True),
     (["opus"], "claude-opus-4-1", True),
     (["opus[1m]"], "claude-opus-4-1[1m]", True),
     (["claude-opus-4-1"], "claude-opus-4-1-20250805", True),
@@ -206,6 +207,112 @@ def test_managed_matching_for_picker_and_api(managed_file, mock_nbi_config, entr
     with patch.object(claude, "_create_anthropic_client"):
         expected = selected.removesuffix("[1m]") if allowed else claude.CLAUDE_DEFAULT_CHAT_MODEL
         assert claude.ClaudeChatModel(selected).id == expected
+
+
+@pytest.mark.parametrize("entry,selected", [
+    ("opus", "opus[1m]"),
+    ("opus[1m]", "opus"),
+    ("claude-opus-4-1", "claude-opus-4-1[1m]"),
+    ("claude-opus-4-1[1m]", "claude-opus-4-1"),
+    ("claude-opus-4[1m]", "claude-opus-4-1"),
+    ("claude-opus-4", "claude-opus-4-1[1m]"),
+])
+def test_matching_preserves_selected_context_variant(managed_file, mock_nbi_config, entry, selected):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps({"availableModels": [entry]}))
+    mock_nbi_config.set("claude_settings", {"chat_model": selected})
+    assert mock_nbi_config.claude_settings["chat_model"] == selected
+    with patch.object(claude, "_create_anthropic_client"):
+        model = claude.ClaudeChatModel(selected)
+        assert "[1m]" not in model.id
+        assert model.context_window == (1_000_000 if selected.endswith("[1m]") else 200_000)
+
+
+def _catalog(*ids):
+    return Mock(data=[Mock(id=i, display_name=i, max_input_tokens=200000) for i in ids])
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_gateway_alias_retries_then_prefers_minor_version_over_date(managed_file, managed):
+    from notebook_intelligence import claude
+
+    if managed:
+        managed_file.write_text('{"availableModels": ["opus"]}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        catalog = api.with_options.return_value.models.list
+        newest = "claude-opus-4-5-20251101"
+        catalog.side_effect = [TimeoutError(), _catalog("claude-opus-4-20250514", newest)]
+        model = claude.ClaudeChatModel("opus", base_url="https://gateway.example.com")
+        catalog.assert_not_called()
+        for expected in [claude._CLAUDE_API_DEFAULTS["opus"], newest, newest]:
+            model.completions([], response=Mock())
+            assert api.messages.stream.call_args.kwargs["model"] == expected
+        assert catalog.call_count == 2
+
+
+def test_unmanaged_alias_reuses_server_environment_catalog(monkeypatch):
+    from notebook_intelligence import claude
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example.com")
+    monkeypatch.delenv("ANTHROPIC_DEFAULT_SONNET_MODEL", raising=False)
+    with patch.object(claude, "_create_anthropic_client") as client:
+        client.return_value.models.list.return_value = _catalog("claude-sonnet-4-6")
+        claude.fetch_claude_models()
+        model = claude.ClaudeChatModel("sonnet")
+        assert model._request_model_id() == "claude-sonnet-4-6"
+        client.return_value.with_options.assert_not_called()
+
+
+def test_retry_after_busy_catalog_ignores_other_endpoint(managed_file):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": ["sonnet"]}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        catalog = client.return_value.with_options.return_value.models.list
+        catalog.return_value = _catalog("claude-sonnet-4-5")
+        claude._claude_models_cache_endpoint = (None, "https://old.example.com")
+        claude._claude_models_cache.append({"id": "claude-sonnet-4-1"})
+        model = claude.ClaudeCodeInlineCompletionModel("sonnet", base_url="https://gateway.example.com")
+        with claude._claude_models_fetch_lock:
+            assert model._request_model_id() == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        catalog.assert_not_called()
+        assert model._request_model_id() == "claude-sonnet-4-5"
+        catalog.assert_called_once()
+
+
+@pytest.mark.parametrize("selection", ["", "claude-sonnet-4"])
+def test_listed_prefix_stays_within_allowed_version(managed_file, selection):
+    from notebook_intelligence import claude
+
+    managed_file.write_text('{"availableModels": ["claude-sonnet-4"], "enforceAvailableModels": true}')
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        catalog = api.with_options.return_value.models.list
+        catalog.side_effect = [TimeoutError(), _catalog(
+            "claude-sonnet-5", "claude-sonnet-40", "claude-sonnet-4-5", "claude-sonnet-4-10",
+        )]
+        model = claude.ClaudeChatModel(selection)
+        catalog.assert_not_called()
+        for expected in ["claude-sonnet-4-6", "claude-sonnet-4-10"]:
+            model.completions([], response=Mock())
+            assert api.messages.stream.call_args.kwargs["model"] == expected
+
+
+@pytest.mark.parametrize("settings", [
+    {"availableModels": ["sonnet"]},
+    {"availableModels": ["claude-sonnet-5"], "availableModelsMatch": "exact"},
+])
+def test_full_id_pin_skips_gateway_discovery(managed_file, settings):
+    from notebook_intelligence import claude
+
+    managed_file.write_text(json.dumps(settings))
+    with patch.object(claude, "_create_anthropic_client") as client:
+        model = claude.ClaudeChatModel("claude-sonnet-5", base_url="https://gateway.example.com")
+        model.completions([], response=Mock())
+        assert client.return_value.messages.stream.call_args.kwargs["model"] == "claude-sonnet-5"
+        client.return_value.with_options.assert_not_called()
 
 
 def test_exact_matching_does_not_accept_version_extensions(managed_file):
