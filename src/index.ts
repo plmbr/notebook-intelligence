@@ -37,6 +37,7 @@ import {
   renamedNotebookPath
 } from './task-target-notebook';
 import { runKeepingEditMode } from './notebook-edit-mode';
+import { runCellWithKernel } from './run-cell-kernel';
 import { ISharedNotebook } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2115,17 +2116,18 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       }
     });
 
-    // Resolve the notebook a cell-targeting command should operate on.
+    // Resolve the notebook a cell, save or rename command should operate on.
     //
     // When the chat sidebar dispatches a RunUICommand on behalf of the
-    // agent it injects `notebookPath` — the notebook that was active at
-    // chat-request time. We look that one up via the doc manager so the
-    // command keeps targeting the right notebook even after the user
-    // switches tabs mid-task. If a `notebookPath` was supplied but no
-    // longer resolves (target tab was closed, or the notebook was
-    // renamed), we *do not* silently fall through to `currentWidget` —
-    // that would let the agent mutate a different notebook than it
-    // believed it was operating on. Surface the error and bail.
+    // agent it injects `notebookPath`: the notebook the request is working
+    // on (see NOTEBOOK_TARGETED_COMMAND_IDS). We look that one up via the
+    // doc manager so the command keeps targeting the right notebook even
+    // after the user switches tabs mid-task. If a `notebookPath` was
+    // supplied but no longer resolves (target tab was closed, or the
+    // notebook was renamed outside the request), we *do not* silently fall
+    // through to `currentWidget`, since that would let the agent mutate a
+    // different notebook than it believed it was operating on. Surface the
+    // error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no
     // `notebookPath`; the current widget is the intended target and the
@@ -2327,7 +2329,7 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const notebook = np.content;
-        const cellIndex = args.cellIndex as number;
+        const sessionContext = np.sessionContext;
         // `setMode` is protected and missing from older releases, but it is
         // the only way to change the mode without focusing the active cell.
         const setMode = (
@@ -2341,44 +2343,68 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await runKeepingEditMode(
-          notebook,
-          cellIndex,
-          () => {
-            notebook.activeCellIndex = cellIndex;
-            return NotebookActions.run(notebook, np.sessionContext);
-          },
+        const result = await runCellWithKernel(
           {
-            setMode: setMode
-              ? (mode, focus) => setMode.call(notebook, mode, { focus })
-              : undefined,
-            cellCount: () => notebook.widgets.length,
-            isMarkdownCell: index =>
-              notebook.widgets[index]?.model.type === 'markdown',
-            editorHasFocus: () =>
-              notebook.activeCell?.editorWidget?.node.contains(
-                document.activeElement
-              ) === true,
-            isCurrentWidget: () => app.shell.currentWidget === np,
-            scrollOffset: () => notebook.outerNode.scrollTop,
-            restoreView: async (offset, index) => {
-              // `scrollTo` updates the windowed list's own offset at once,
-              // which the `scrollToItem` after it measures from.
-              notebook.scrollTo(offset);
-              await notebook
-                .scrollToItem(index, 'smart')
-                .catch(() => undefined);
-              // Let the run's handler, waiting on the same scroll, go first.
-              await new Promise(resolve => setTimeout(resolve, 0));
+            get hasNoKernel() {
+              return sessionContext.hasNoKernel;
             },
-            focusedElement: () => document.activeElement,
-            restoreFocus: element => {
-              if (element instanceof HTMLElement && element.isConnected) {
-                element.focus({ preventScroll: true });
+            // The document context starts the session's initialization once
+            // it has read the kernelspec, so wait for that first.
+            initialize: async () => {
+              await np.context.ready;
+              return sessionContext.initialize();
+            },
+            startKernel: () => sessionContext.startKernel()
+          },
+          () => notebook.widgets,
+          args.cellIndex,
+          cell => cell.model.type === 'code',
+          // Wrapped after any kernel start, so the user's state is read
+          // when the cell actually runs.
+          cellIndex =>
+            runKeepingEditMode(
+              notebook,
+              cellIndex,
+              () => {
+                notebook.activeCellIndex = cellIndex;
+                return NotebookActions.run(notebook, sessionContext);
+              },
+              {
+                setMode: setMode
+                  ? (mode, focus) => setMode.call(notebook, mode, { focus })
+                  : undefined,
+                cellCount: () => notebook.widgets.length,
+                isMarkdownCell: index =>
+                  notebook.widgets[index]?.model.type === 'markdown',
+                editorHasFocus: () =>
+                  notebook.activeCell?.editorWidget?.node.contains(
+                    document.activeElement
+                  ) === true,
+                isCurrentWidget: () => app.shell.currentWidget === np,
+                scrollOffset: () => notebook.outerNode.scrollTop,
+                restoreView: async (offset, index) => {
+                  // `scrollTo` updates the windowed list's own offset at
+                  // once, which the `scrollToItem` after it measures from.
+                  notebook.scrollTo(offset);
+                  await notebook
+                    .scrollToItem(index, 'smart')
+                    .catch(() => undefined);
+                  // Let the run's handler, waiting on the same scroll, go
+                  // first.
+                  await new Promise(resolve => setTimeout(resolve, 0));
+                },
+                focusedElement: () => document.activeElement,
+                restoreFocus: element => {
+                  if (element instanceof HTMLElement && element.isConnected) {
+                    element.focus({ preventScroll: true });
+                  }
+                }
               }
-            }
-          }
+            )
         );
+        if (typeof result === 'string') {
+          return result;
+        }
       }
     });
 
