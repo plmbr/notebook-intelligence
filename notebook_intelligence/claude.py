@@ -2545,6 +2545,8 @@ async def run_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": args['cell_index'] if args['cell_index'] is not None else 0})
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return tool_text_response(ui_cmd_response, is_error=True)
 
     return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
 
