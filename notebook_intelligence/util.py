@@ -765,8 +765,9 @@ SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
 def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
     """Tool text for a notebook UI command that did not confirm its edit.
 
-    The frontend answers `"void"` when the request's notebook is no longer
-    open, and an `Error: ...` string when it refused the command (#555).
+    The frontend answers `False` (or `"void"`, for a command that resolved
+    to nothing) when the request's notebook is no longer open, and an
+    `Error: ...` string when it refused the command (#555, #562).
     """
     if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
         return ui_cmd_response
