@@ -938,6 +938,22 @@ msgstr ""
 msgid "Could not convert to Chatbook: %1"
 msgstr ""
 
+#: notebook_intelligence/base_chat_participant.py
+msgid "Could not create the file."
+msgstr ""
+
+#: notebook_intelligence/base_chat_participant.py
+msgid "Could not create the file: %1"
+msgstr ""
+
+#: notebook_intelligence/base_chat_participant.py
+msgid "Could not create the notebook."
+msgstr ""
+
+#: notebook_intelligence/base_chat_participant.py
+msgid "Could not create the notebook: %1"
+msgstr ""
+
 #: src/chatbook.ts
 msgid "Could not generate a description: %1"
 msgstr ""

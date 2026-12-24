@@ -52,13 +52,6 @@ export function renamedNotebookPath(oldPath: string, newName: string): string {
   return newPath;
 }
 
-// Commands that only act on a notebook the request created; otherwise they
-// keep acting on the notebook in front, as before #555.
-const CREATED_NOTEBOOK_ONLY_COMMAND_IDS: ReadonlySet<string> = new Set([
-  CommandIDs.renameNotebook,
-  CommandIDs.saveNotebook
-]);
-
 // Commands whose result can move the target. Later commands in the same
 // request wait for these.
 const RETARGETING_COMMAND_IDS: ReadonlySet<string> = new Set([
@@ -70,18 +63,18 @@ const RETARGETING_COMMAND_IDS: ReadonlySet<string> = new Set([
  * The notebook one chat request edits.
  *
  * Starts at the notebook that was active when the request was sent, so a
- * tab switch mid-run does not redirect edits (#252). When the request
- * creates a notebook, later edits, renames and saves follow the new
- * notebook instead of the one the request started in, and follow it
- * through a rename (#555). If creating it failed, notebook edits are
- * refused rather than falling back to the original notebook.
+ * tab switch mid-run does not redirect edits, saves or renames (#252,
+ * #567). When the request creates a notebook, later commands follow the new
+ * notebook instead of the one the request started in (#555). When the
+ * request renames its notebook, later commands follow it to the new name.
+ * If creating a notebook failed, notebook edits are refused rather than
+ * falling back to the original notebook.
  *
  * One instance per request, so concurrent requests (the sidebar and the
  * notebook toolbar) cannot retarget each other.
  */
 export class TaskNotebookTarget {
   private _path: string | null;
-  private _created = false;
   private _unavailable = false;
   private _retargeting: Promise<unknown> = Promise.resolve();
 
@@ -147,9 +140,6 @@ export class TaskNotebookTarget {
           'Error: the notebook this request tried to create is not available, so no notebook was changed. Create the notebook again before editing it.'
       };
     }
-    if (CREATED_NOTEBOOK_ONLY_COMMAND_IDS.has(commandId) && !this._created) {
-      return { args };
-    }
     return { args: injectTaskTargetNotebook(commandId, args, this._path) };
   }
 
@@ -164,11 +154,9 @@ export class TaskNotebookTarget {
         ?.path;
       if (typeof createdPath === 'string' && createdPath.endsWith('.ipynb')) {
         this._path = createdPath;
-        this._created = true;
         this._unavailable = false;
       } else {
         this._path = null;
-        this._created = false;
         this._unavailable = true;
       }
       return;

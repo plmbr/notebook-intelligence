@@ -9,6 +9,7 @@ import sys
 import secrets
 import asyncio
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from queue import Queue
 import threading
@@ -39,6 +40,7 @@ from notebook_intelligence.inline_completion import (
     inline_completion_user_prompt,
     is_chatbook_inline_language,
 )
+from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
@@ -86,6 +88,14 @@ CLAUDE_CODE_ICON_URL = f"data:image/svg+xml;base64,{base64.b64encode(CLAUDE_CODE
 # for a surface that fires on every pause in typing.
 CLAUDE_DEFAULT_CHAT_MODEL = "claude-sonnet-5"
 CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL = "claude-haiku-4-5"
+_CLAUDE_API_DEFAULTS = {
+    "sonnet": CLAUDE_DEFAULT_CHAT_MODEL,
+    "haiku": CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL,
+    "opus": "claude-opus-5-5",
+    "fable": "claude-fable-5-2",
+}
+
+
 def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
     """Parse an int env var defensively and clamp it to a sane range.
 
@@ -509,29 +519,90 @@ _MANAGED_SETTINGS_PATHS = (
 )
 
 
-def _claude_managed_permissions() -> Optional[dict]:
-    """Best-effort read of the ``permissions`` block of Claude Code's
-    enterprise managed settings.
-
-    Returns ``None`` when no managed-settings file exists. A file that
-    exists but cannot be parsed returns a block that disables bypass:
-    an admin clearly tried to manage this machine, so the safe reading
-    of a corrupt file is the most restrictive one.
-    """
+def _claude_managed_settings() -> dict:
     for path in _MANAGED_SETTINGS_PATHS:
         if not os.path.isfile(path):
             continue
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            permissions = data.get("permissions") if isinstance(data, dict) else None
-            return permissions if isinstance(permissions, dict) else {}
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            return data
         except Exception as exc:
             log.warning(
-                f"Could not read Claude managed settings at {path}; treating bypass as disabled: {exc}"
+                f"Could not read Claude managed settings at {path}; disabling bypass and allowing only Default: {exc}"
             )
-            return {"disableBypassPermissionsMode": True}
-    return None
+            return {"permissions": {"disableBypassPermissionsMode": True}, "availableModels": []}
+    return {}
+
+
+def _claude_managed_permissions() -> dict:
+    permissions = _claude_managed_settings().get("permissions")
+    return permissions if isinstance(permissions, dict) else {}
+
+
+def _strip_context_suffix(model: str) -> str:
+    # The context modifier belongs to the CLI, never the Messages API.
+    return model.removesuffix("[1m]")
+
+
+@dataclasses.dataclass
+class ManagedClaudeModels:
+    ids: list[str]
+    overrides: dict[str, str]
+    enforce_default: bool
+    exact: bool
+
+    def match(self, selected: str) -> str:
+        """Return a permitted picker selection, or the empty Default value."""
+        if not isinstance(selected, str) or not selected:
+            return ""
+        if selected in self.ids:
+            return selected
+        name = _strip_context_suffix(selected)
+        for entry in self.ids:
+            key = _strip_context_suffix(entry)
+            # Match without the context modifier, but keep the user's variant
+            # and any explicit version pin when passing the selection to the CLI.
+            if name == key:
+                return selected
+            if key in _CLAUDE_API_DEFAULTS:
+                if name.startswith(f"claude-{key}-"):
+                    return selected
+                if name == self.overrides.get(key):
+                    return key + selected[len(name):]
+            elif not self.exact and name.startswith(key + "-"):
+                return selected
+        return ""
+
+
+def managed_claude_models() -> ManagedClaudeModels | None:
+    settings = _claude_managed_settings()
+    if "availableModels" not in settings:
+        return None
+    ids = settings["availableModels"]
+    if not isinstance(ids, list):
+        log.warning("Invalid availableModels in Claude managed settings, allowing only Default")
+        ids = []
+    ids = list(dict.fromkeys(m.strip() for m in ids if isinstance(m, str) and _strip_context_suffix(m.strip())))
+    # A version-specific entry narrows a wildcard for the same family.
+    narrowed = {
+        alias for alias in _CLAUDE_API_DEFAULTS
+        if any(entry.startswith(f"claude-{alias}-") for entry in ids)
+    }
+    ids = [entry for entry in ids if _strip_context_suffix(entry) not in narrowed]
+    env = settings.get("env")
+    overrides = {}
+    for alias in _CLAUDE_API_DEFAULTS:
+        var = f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL"
+        target = _resolve_effective_credential(env.get(var) if isinstance(env, dict) else None, var)
+        if target:
+            overrides[alias] = _strip_context_suffix(target)
+    return ManagedClaudeModels(
+        ids, overrides, settings.get("enforceAvailableModels") is True,
+        settings.get("availableModelsMatch") == "exact",
+    )
 
 
 def claude_bypass_disabled_by_managed_settings() -> bool:
@@ -854,7 +925,7 @@ def create_compatible_sdk_mcp_server(
     )
     return {"type": "sdk", "name": name, "instance": server}
 
-def model_info_from_id(model_id: str) -> dict:
+def model_info_from_id(model_id: str, *, extended_context: bool = False) -> dict:
     """Get model info, checking cached models first then falling back to defaults."""
     for model in _claude_models_cache:
         if model["id"] == model_id:
@@ -862,7 +933,7 @@ def model_info_from_id(model_id: str) -> dict:
     return {
         "id": model_id,
         "name": model_id,
-        "context_window": 200000,
+        "context_window": 1_000_000 if extended_context or model_id.endswith("[1m]") else 200_000,
     }
 
 # Cache of available Claude models fetched from API.
@@ -881,16 +952,29 @@ _claude_models_cache: list[dict] = []
 # another endpoint's model list would send it an id it doesn't serve.
 _claude_models_cache_endpoint: Optional[tuple] = None
 _claude_models_fetch_lock = threading.Lock()
+# Shared by background discovery and direct requests, including new model instances.
+_claude_models_retry_after: dict[tuple, float] = {}
+
+
+def reset_claude_model_backoff() -> None:
+    """Allow discovery after a settings change or explicit refresh."""
+    global _claude_models_retry_after
+    # An in-flight lookup using the old settings must not reinstate its failure.
+    _claude_models_retry_after = {}
+
 
 def get_claude_models() -> list[dict]:
-    """Return the cached list of available Claude models."""
+    """Managed choices take precedence even when an API catalog is cached."""
+    managed = managed_claude_models()
+    if managed is not None:
+        return [model_info_from_id(model) for model in managed.ids]
     return _claude_models_cache
 
 
 def _endpoint_identity(api_key: str = None, base_url: str = None) -> tuple:
     return (
         _normalize_anthropic_credential(api_key),
-        _normalize_anthropic_credential(base_url),
+        _resolve_effective_credential(base_url, "ANTHROPIC_BASE_URL"),
     )
 
 
@@ -902,39 +986,68 @@ def _model_version_key(model_id: str) -> tuple:
     the extracted number sequences instead ([4, 6] < [4, 10] < [5]),
     with the id itself as a deterministic tiebreak.
     """
-    return ([int(part) for part in re.findall(r"\d+", model_id)], model_id)
+    # A snapshot date breaks ties within a version. It is not a minor
+    # version (Opus 4-20250514 predates Opus 4-5-20251101).
+    version = re.sub(r"-[0-9]{8}$", "", model_id)
+    return ([int(part) for part in re.findall(r"\d+", version)], model_id)
 
 
-def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None, base_url: str = None) -> str:
-    """Pick a default model id, validated against the fetched model list.
+def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None, base_url: str = None,
+                          *, selected: str = "", request_client=None) -> str:
+    """Resolve a direct API model, deferring optional discovery until a request."""
+    managed = managed_claude_models()
+    choice = selected
+    if managed is not None:
+        choice = managed.match(selected)
+        if not choice:
+            # Default remains available even with an empty allowlist.
+            choice = tier_prefix.removeprefix("claude-")
+            if managed.enforce_default and managed.ids and not managed.match(choice):
+                target = managed.overrides.get(choice, preferred)
+                choice = managed.match(target) or managed.ids[0]
 
-    The ``CLAUDE_DEFAULT_*`` constants name current first-party aliases,
-    but a custom ``base_url`` can front an endpoint that serves a
-    different catalog. When the model cache holds this endpoint's
-    catalog, prefer the constant only if the endpoint actually lists it;
-    otherwise fall back to the newest id in the same tier
-    (``claude-sonnet``/``claude-haiku`` prefix), then to the first
-    listed model. When the cache is empty — or was fetched from a
-    *different* endpoint (credentials changed, refresh still in flight)
-    — trust the constant rather than another endpoint's catalog, and
-    trigger a background refresh so later resolutions converge on this
-    endpoint's catalog.
-    """
-    models = get_claude_models()
-    endpoint_matches = _claude_models_cache_endpoint == _endpoint_identity(api_key, base_url)
+    endpoint = _endpoint_identity(api_key, base_url)
+    prefix = None
+    if choice:
+        name = _strip_context_suffix(choice)
+        if name in _CLAUDE_API_DEFAULTS:
+            var = f"ANTHROPIC_DEFAULT_{name.upper()}_MODEL"
+            target = managed.overrides.get(name) if managed else os.environ.get(var)
+            if target and target.strip():
+                return _strip_context_suffix(target.strip())
+            preferred = _CLAUDE_API_DEFAULTS[name]
+            tier_prefix = f"claude-{name}"
+            if _is_first_party_anthropic_endpoint(endpoint[1]):
+                return preferred
+        elif (
+            managed and not managed.exact
+            and re.fullmatch(r"claude-(?:sonnet|opus|haiku|fable)-[0-9]{1,3}(?:-[0-9]{1,3})?", name)
+            and any(_strip_context_suffix(entry) == name for entry in managed.ids)
+        ):
+            # Only expand a listed version prefix. A concrete user pin under
+            # a broader family or prefix must never drift to another version.
+            prefix = name
+            tier_prefix = name
+            # Keep offline fallbacks inside the allowed prefix. Other version
+            # IDs can themselves be valid API aliases on the configured server.
+            preferred = {
+                "claude-sonnet-4": "claude-sonnet-4-6",
+                "claude-opus-4": "claude-opus-4-6",
+                "claude-haiku-4": CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL,
+            }.get(name, name)
+        else:
+            return name
+
+    if choice and _claude_models_cache_endpoint != endpoint:
+        # Constructors must not issue network requests.
+        if request_client is None:
+            return preferred
+        _fetch_api_models(api_key, base_url, request_client=request_client)
+    models = _claude_models_cache
+    endpoint_matches = _claude_models_cache_endpoint == endpoint
     if not models or not endpoint_matches:
-        if not endpoint_matches and _claude_models_cache_endpoint is not None:
-            # The cache demonstrably belongs to another endpoint (the
-            # credentials changed): kick off a background refresh so
-            # subsequent resolutions see this endpoint's catalog. A
-            # never-stamped cache is left to the startup fetch that
-            # update_models_from_config already fires. The single-flight
-            # lock inside fetch_claude_models dedupes concurrent
-            # attempts; failures leave the cache as-is. Deliberately
-            # never block on the network here — this runs in model
-            # constructors on the request path, and a slow or dead
-            # custom endpoint must degrade to one possibly-failing
-            # request, not a hung chat turn.
+        if not choice and not endpoint_matches and _claude_models_cache_endpoint is not None:
+            # Unmanaged startup already schedules discovery. Refresh on endpoint changes.
             threading.Thread(
                 target=fetch_claude_models,
                 kwargs={"api_key": api_key, "base_url": base_url},
@@ -943,14 +1056,16 @@ def resolve_default_model(preferred: str, tier_prefix: str, api_key: str = None,
             ).start()
         return preferred
     ids = [m["id"] for m in models if isinstance(m.get("id"), str)]
-    if preferred in ids:
+    if prefix and prefix in ids:
+        return prefix
+    if not prefix and preferred in ids:
         return preferred
     tier_matches = sorted(
-        (i for i in ids if i.startswith(tier_prefix)), key=_model_version_key
+        (i for i in ids if i.startswith(tier_prefix + "-")), key=_model_version_key
     )
     if tier_matches:
         fallback = tier_matches[-1]
-    elif ids:
+    elif ids and not choice:
         fallback = ids[0]
     else:
         return preferred
@@ -1215,20 +1330,26 @@ def _client_can_authenticate(client: Any) -> bool:
 
 
 def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]:
-    """Fetch available models from the Anthropic API and update cache.
+    managed = managed_claude_models()
+    if managed is not None:
+        return [model_info_from_id(model) for model in managed.ids]
+    return _fetch_api_models(api_key, base_url)
 
-    Single-flight: if another caller is already inside this function (e.g.
-    the daemon thread launched at startup), additional callers return the
-    current cache snapshot without firing a duplicate request. The
-    non-blocking acquire avoids piling up requests when the api_key is
-    missing or wrong and every call would otherwise hit the SDK's
-    timeout in parallel.
-    """
+
+def _fetch_api_models(api_key: str = None, base_url: str = None, *, request_client=None) -> list[dict]:
+    """Refresh the endpoint cache without duplicating an in-flight request."""
     if not _claude_models_fetch_lock.acquire(blocking=False):
         return _claude_models_cache
     try:
+        endpoint = _endpoint_identity(api_key, base_url)
+        retry_after = _claude_models_retry_after
+        if time.monotonic() < retry_after.get(endpoint, 0):
+            return _claude_models_cache
         try:
-            client = _create_anthropic_client(api_key, base_url)
+            if request_client is None:
+                client = _create_anthropic_client(api_key, base_url)
+            else:
+                client = request_client.with_options(timeout=2.0, max_retries=0)
             page = client.models.list(limit=100)
             models = []
             for model in page.data:
@@ -1247,27 +1368,52 @@ def fetch_claude_models(api_key: str = None, base_url: str = None) -> list[dict]
             global _claude_models_cache_endpoint
             _claude_models_cache.clear()
             _claude_models_cache.extend(models)
-            _claude_models_cache_endpoint = _endpoint_identity(api_key, base_url)
+            _claude_models_cache_endpoint = endpoint
+            retry_after.pop(endpoint, None)
             log.info(f"Fetched {len(models)} Claude models: {[m['id'] + ' (' + m['name'] + ')' for m in models]}")
             return models
         except Exception as e:
+            # Gateways may support Messages without exposing the Models API.
+            if getattr(e, "status_code", None) in (401, 403, 404):
+                retry_after[endpoint] = float("inf")
+            else:
+                retry_after[endpoint] = time.monotonic() + 60
             log.warning(f"Failed to fetch Claude models: {e}")
             return _claude_models_cache
     finally:
         _claude_models_fetch_lock.release()
 
-class ClaudeChatModel(ChatModel):
-    def __init__(self, model_id: str, api_key: str = None, base_url: str = None):
-        super().__init__(provider=None)
-        if model_id == "":
-            model_id = resolve_default_model(CLAUDE_DEFAULT_CHAT_MODEL, "claude-sonnet", api_key, base_url)
 
-        model_info = model_info_from_id(model_id)
-        self._model_id = model_id
-        self._model_name = model_info["name"]
-        self._context_window = model_info["context_window"]
-        self._supports_tools = True
+class _ClaudeAPIModel:
+    """Shared model selection for direct Messages requests."""
+    _resolve_for_request = None
+
+    def _configure_api_model(self, selected, preferred, tier, api_key, base_url):
+        # Keep the CLI context hint after resolution strips it from the API ID.
+        self._extended_context = bool(selected and selected.endswith("[1m]"))
+        resolve = partial(resolve_default_model, preferred, tier, api_key, base_url, selected=selected)
+        self._set_model_info(resolve())
         self._client = _create_anthropic_client(api_key, base_url)
+        self._catalog_endpoint = _endpoint_identity(api_key, base_url)
+        if self._catalog_endpoint != _claude_models_cache_endpoint and (
+            managed_claude_models() is not None or _strip_context_suffix(selected or "") in _CLAUDE_API_DEFAULTS
+        ):
+            self._resolve_for_request = partial(resolve, request_client=self._client)
+
+    def _set_model_info(self, model_id):
+        info = model_info_from_id(model_id, extended_context=self._extended_context)
+        self._model_id = model_id
+        self._model_name = info["name"]
+        self._context_window = info["context_window"]
+
+    def _request_model_id(self):
+        if self._resolve_for_request is not None:
+            self._set_model_info(self._resolve_for_request())
+            # A timeout or a busy fetch lock leaves the cache unstamped.
+            # Let the next request retry or use another caller's result.
+            if _claude_models_cache_endpoint == self._catalog_endpoint:
+                self._resolve_for_request = None
+        return self._model_id
 
     @property
     def id(self) -> str:
@@ -1280,6 +1426,13 @@ class ClaudeChatModel(ChatModel):
     @property
     def context_window(self) -> int:
         return self._context_window
+
+
+class ClaudeChatModel(_ClaudeAPIModel, ChatModel):
+    def __init__(self, model_id: str, api_key: str = None, base_url: str = None):
+        super().__init__(provider=None)
+        self._configure_api_model(model_id, CLAUDE_DEFAULT_CHAT_MODEL, "claude-sonnet", api_key, base_url)
+        self._supports_tools = True
 
     @property
     def supports_tools(self) -> bool:
@@ -1306,7 +1459,7 @@ class ClaudeChatModel(ChatModel):
             message for message in messages if message.get("role") != "system"
         ]
         stream_options = {
-            "model": self._model_id,
+            "model": self._request_model_id(),
             "max_tokens": 10000,
             "messages": anthropic_messages,
         }
@@ -1357,34 +1510,18 @@ class ClaudeChatModel(ChatModel):
 
         response.finish()
 
-class ClaudeCodeInlineCompletionModel(InlineCompletionModel):
+
+class ClaudeCodeInlineCompletionModel(_ClaudeAPIModel, InlineCompletionModel):
     def __init__(self, model_id: str, api_key: str = None, base_url: str = None):
         super().__init__(provider=None)
-        if model_id == "":
-            model_id = resolve_default_model(CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL, "claude-haiku", api_key, base_url)
-
-        model_info = model_info_from_id(model_id)
-        self._model_id = model_id
-        self._model_name = model_info["name"]
-        self._context_window = model_info["context_window"]
-        self._client = _create_anthropic_client(api_key, base_url)
+        self._configure_api_model(
+            model_id, CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL, "claude-haiku", api_key, base_url
+        )
 
     @property
     def can_authenticate(self) -> bool:
         """Whether a completion request has a credential to send."""
         return _client_can_authenticate(self._client)
-
-    @property
-    def id(self) -> str:
-        return self._model_id
-    
-    @property
-    def name(self) -> str:
-        return self._model_name
-    
-    @property
-    def context_window(self) -> int:
-        return self._context_window
 
     def _extract_llm_generated_code(self, text: str) -> str:
         tags = ["<CODE>", "</CODE>", "<PREFIX>", "</PREFIX>", "<SUFFIX>", "</SUFFIX>", "<CURSOR>", "</CURSOR>"]
@@ -1426,7 +1563,7 @@ class ClaudeCodeInlineCompletionModel(InlineCompletionModel):
         from anthropic.types.text_block import TextBlock as AnthropicTextBlock
 
         message = self._client.messages.create(
-            model=self._model_id,
+            model=self._request_model_id(),
             max_tokens=CLAUDE_INLINE_COMPLETION_MAX_TOKENS,
             system=inline_completion_system_prompt(language),
             messages=[
@@ -2272,6 +2409,8 @@ async def get_number_of_cells(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-number-of-cells', {})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
@@ -2284,6 +2423,8 @@ async def get_cell_type_and_source(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-type-and-source', {"cellIndex": args['cell_index'] })
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
     return tool_text_response(ui_cmd_response)
 
@@ -2329,6 +2470,10 @@ async def get_cell_output(args) -> str:
         )
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": args['cell_index']})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
+    if ui_cmd_response == "":
+        return tool_text_response(EMPTY_CELL_OUTPUT)
 
     # The frontend command returns `cellOutputAsText`, not a MIME-bundle dict.
     # Stringify an unexpected structured value before applying the text cap.
@@ -2354,6 +2499,8 @@ async def set_cell_type_and_source(args) -> str:
     """
     response = get_current_response()
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:set-cell-type-and-source', {"cellIndex": args['cell_index'], "cellType": args['cell_type'], "source": args['source']})
+    if ui_cmd_response is False:
+        return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
     is_error = isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error")
 
     return tool_text_response(ui_cmd_response, is_error=is_error)
@@ -2399,6 +2546,8 @@ async def run_cell(args) -> str:
     response = get_current_response()
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": args['cell_index'] if args['cell_index'] is not None else 0})
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return tool_text_response(ui_cmd_response, is_error=True)
 
     return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
 

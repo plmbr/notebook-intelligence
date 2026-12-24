@@ -40,6 +40,7 @@ import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
+import { runCellWithKernel } from './run-cell-kernel';
 import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -2117,17 +2118,18 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
       }
     });
 
-    // Resolve the notebook a cell-targeting command should operate on.
+    // Resolve the notebook a cell, save or rename command should operate on.
     //
     // When the chat sidebar dispatches a RunUICommand on behalf of the
-    // agent it injects `notebookPath` — the notebook that was active at
-    // chat-request time. We look that one up via the doc manager so the
-    // command keeps targeting the right notebook even after the user
-    // switches tabs mid-task. If a `notebookPath` was supplied but no
-    // longer resolves (target tab was closed, or the notebook was
-    // renamed), we *do not* silently fall through to `currentWidget` —
-    // that would let the agent mutate a different notebook than it
-    // believed it was operating on. Surface the error and bail.
+    // agent it injects `notebookPath`: the notebook the request is working
+    // on (see NOTEBOOK_TARGETED_COMMAND_IDS). We look that one up via the
+    // doc manager so the command keeps targeting the right notebook even
+    // after the user switches tabs mid-task. If a `notebookPath` was
+    // supplied but no longer resolves (target tab was closed, or the
+    // notebook was renamed outside the request), we *do not* silently fall
+    // through to `currentWidget`, since that would let the agent mutate a
+    // different notebook than it believed it was operating on. Surface the
+    // error and bail.
     //
     // For manually-invoked commands (palette, menu, toolbar) there's no
     // `notebookPath`; the current widget is the intended target and the
@@ -2334,14 +2336,37 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        np.content.activeCellIndex = args.cellIndex as number;
+        const sessionContext = np.sessionContext;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
         // currently-focused notebook; calling NotebookActions.run with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        await NotebookActions.run(np.content, np.sessionContext);
+        const result = await runCellWithKernel(
+          {
+            get hasNoKernel() {
+              return sessionContext.hasNoKernel;
+            },
+            // The document context starts the session's initialization once
+            // it has read the kernelspec, so wait for that first.
+            initialize: async () => {
+              await np.context.ready;
+              return sessionContext.initialize();
+            },
+            startKernel: () => sessionContext.startKernel()
+          },
+          () => np.content.widgets,
+          args.cellIndex,
+          cell => cell.model.type === 'code',
+          index => {
+            np.content.activeCellIndex = index;
+            return NotebookActions.run(np.content, sessionContext);
+          }
+        );
+        if (typeof result === 'string') {
+          return result;
+        }
       }
     });
 

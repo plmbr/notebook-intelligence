@@ -201,12 +201,46 @@ describe('TaskNotebookTarget (#555)', () => {
     ).toEqual({ source: 'x', notebookPath: 'c.ipynb' });
   });
 
-  it('leaves rename and save on the front notebook unless the request created one', () => {
+  // #567: save and rename used to act on whichever notebook was in front,
+  // so a tab switch mid-request saved or renamed the wrong notebook.
+  it('saves and renames the notebook the request started in', () => {
     const target = new TaskNotebookTarget('a.ipynb');
-    expect(argsFor(target, RENAME, { newName: 'x' })).toEqual({ newName: 'x' });
+    expect(argsFor(target, SAVE, {})).toEqual({ notebookPath: 'a.ipynb' });
+    expect(argsFor(target, RENAME, { newName: 'x' })).toEqual({
+      newName: 'x',
+      notebookPath: 'a.ipynb'
+    });
+  });
+
+  it('follows the starting notebook through a rename', () => {
+    const target = new TaskNotebookTarget('work/a.ipynb');
+    const renameArgs = argsFor(target, RENAME, { newName: 'analysis' });
+    target.record(RENAME, renameArgs, RENAME_NOTEBOOK_SUCCESS);
+
+    expect(target.path).toBe('work/analysis.ipynb');
+    expect(argsFor(target, ADD_CODE, { source: 'x' })).toEqual({
+      source: 'x',
+      notebookPath: 'work/analysis.ipynb'
+    });
+    expect(argsFor(target, SAVE, {})).toEqual({
+      notebookPath: 'work/analysis.ipynb'
+    });
+  });
+
+  it('keeps the path when another notebook is renamed', () => {
+    const target = new TaskNotebookTarget('a.ipynb');
+    const renameArgs = argsFor(target, RENAME, {
+      newName: 'x',
+      notebookPath: 'other.ipynb'
+    });
+    target.record(RENAME, renameArgs, RENAME_NOTEBOOK_SUCCESS);
+    expect(target.path).toBe('a.ipynb');
+  });
+
+  it('leaves save and rename alone when there is no request notebook', () => {
+    const target = new TaskNotebookTarget(null);
     expect(argsFor(target, SAVE, {})).toEqual({});
-    // Cell edits keep the #252 snapshot.
-    expect(argsFor(target, ADD_CODE, {})).toEqual({ notebookPath: 'a.ipynb' });
+    expect(argsFor(target, RENAME, { newName: 'x' })).toEqual({ newName: 'x' });
   });
 });
 
