@@ -12,7 +12,13 @@ from notebook_intelligence.built_in_toolsets import built_in_toolsets
 from notebook_intelligence.chat_history_budget import budget_chat_messages
 from notebook_intelligence.rule_injector import RuleInjector
 
-from notebook_intelligence.util import extract_llm_generated_code
+from notebook_intelligence.util import (
+    created_path,
+    creation_failure_detail,
+    creation_failure_message,
+    extract_llm_generated_code,
+    markdown_code_span,
+)
 
 log = logging.getLogger(__name__)
 
@@ -158,7 +164,9 @@ class CreateNewNotebookTool(Tool):
             'notebook-intelligence:create-new-notebook',
             {'code': '', 'language': language, 'kernelName': kernel_name}
         )
-        file_path = ui_cmd_response['path']
+        file_path = created_path(ui_cmd_response)
+        if file_path is None:
+            return creation_failure_message("the notebook", ui_cmd_response)
 
         for cell_source in cell_sources:
             cell_type = cell_source.get('cell_type')
@@ -558,7 +566,16 @@ class BaseChatParticipant(ChatParticipant):
                     'kernelName': kernel_name,
                 }
             )
-            file_path = ui_cmd_response['path']
+            file_path = created_path(ui_cmd_response)
+            if file_path is None:
+                detail = creation_failure_detail(ui_cmd_response)
+                response.stream(MarkdownData(
+                    trans.__("Could not create the notebook: %1", markdown_code_span(detail))
+                    if detail
+                    else trans.__("Could not create the notebook.")
+                ))
+                response.finish()
+                return
 
             code = await self.generate_code_cell(request)
             markdown = await self.generate_markdown_for_code(request, code)
@@ -585,7 +602,16 @@ class BaseChatParticipant(ChatParticipant):
             code = generated['choices'][0]['message']['content']
             code = extract_llm_generated_code(code)
             ui_cmd_response = await response.run_ui_command('notebook-intelligence:create-new-file', {'code': code })
-            file_path = ui_cmd_response['path']
+            file_path = created_path(ui_cmd_response)
+            if file_path is None:
+                detail = creation_failure_detail(ui_cmd_response)
+                response.stream(MarkdownData(
+                    trans.__("Could not create the file: %1", markdown_code_span(detail))
+                    if detail
+                    else trans.__("Could not create the file.")
+                ))
+                response.finish()
+                return
             response.stream(MarkdownData(trans.__("File '%1' created successfully", file_path)))
             response.finish()
             return

@@ -1323,6 +1323,12 @@ class TestContextTokenLimit:
             assert _resolve_context_token_limit(manager) == 200000
         mock_info.assert_called_once_with('claude-sonnet-4-5')
 
+    def test_claude_extended_context_budget(self):
+        from notebook_intelligence.extension import _resolve_context_token_limit
+        manager = self._mock_manager(True, None)
+        manager.nbi_config.claude_settings = {"chat_model": "sonnet[1m]"}
+        assert _resolve_context_token_limit(manager) == 1_000_000
+
     def test_claude_mode_default_window_without_model_cache(self):
         # No patching: the real model_info_from_id falls back to a 200K
         # window for an unknown/default id, so the budget is never the
