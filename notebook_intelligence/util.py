@@ -762,18 +762,6 @@ RENAME_NOTEBOOK_SUCCESS = "Successfully renamed notebook"
 SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
 
 
-def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
-    """Tool text for a notebook UI command that did not confirm its edit.
-
-    The frontend answers `False` (or `"void"`, for a command that resolved
-    to nothing) when the request's notebook is no longer open, and an
-    `Error: ...` string when it refused the command (#555, #562).
-    """
-    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
-        return ui_cmd_response
-    return f"Error: could not {action}. No notebook was found: it may have been closed, or none is open."
-
-
 def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
     """Map the set-cell-type-and-source answer to `(tool text, is_error)`.
 
@@ -786,3 +774,33 @@ def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
         # What a frontend from before #557 answers after a successful edit.
         return "Updated the cell.", False
     return notebook_unavailable_error("edit the cell", ui_cmd_response), True
+
+
+def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
+    """Tool text for a notebook UI command that did not confirm its edit.
+
+    The frontend answers `False` (or `"void"`, for a command that resolved
+    to nothing) when the request's notebook is no longer open, and an
+    `Error: ...` string when it refused the command (#555, #562).
+    """
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return ui_cmd_response
+    return f"Error: could not {action}. No notebook was found: it may have been closed, or none is open."
+
+
+# How the frontend cell commands answer a cell_index that names no cell (#561).
+_CELL_INDEX_ERROR_PREFIXES = (
+    "Error: cell_index must be an integer",
+    "Error: the notebook has no cells.",
+)
+
+
+def is_cell_index_error(ui_cmd_response: Any) -> bool:
+    """True when a frontend cell command refused the agent's cell_index.
+
+    Matches only those messages, so cell output that happens to start with
+    "Error" is not mistaken for a refusal.
+    """
+    return isinstance(ui_cmd_response, str) and ui_cmd_response.startswith(
+        _CELL_INDEX_ERROR_PREFIXES
+    )

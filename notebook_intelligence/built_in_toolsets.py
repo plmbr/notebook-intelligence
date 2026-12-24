@@ -21,6 +21,7 @@ from notebook_intelligence.util import (
     creation_failure_message,
     describe_cell_edit_result,
     get_jupyter_root_dir,
+    is_cell_index_error,
     notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
@@ -403,6 +404,8 @@ async def get_cell_output(
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": cell_index})
     if ui_cmd_response is False:
         return NOTEBOOK_NOT_FOUND_ERROR
+    if is_cell_index_error(ui_cmd_response):
+        return ui_cmd_response
     if ui_cmd_response == "":
         return EMPTY_CELL_OUTPUT
 

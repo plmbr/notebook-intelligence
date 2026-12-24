@@ -8,6 +8,7 @@ import pytest
 
 import notebook_intelligence.built_in_toolsets as toolsets
 import notebook_intelligence.claude as claude
+from notebook_intelligence.ui_command_result import NOTEBOOK_NOT_FOUND_ERROR
 
 
 def _claude(monkeypatch, ui_result):
@@ -44,12 +45,18 @@ def test_refusal_is_an_error(monkeypatch):
     assert _agent(refusal) == refusal
 
 
-@pytest.mark.parametrize("ui_result", ["void", None, False, ""])
+@pytest.mark.parametrize("ui_result", ["void", None, ""])
 def test_missing_notebook_is_an_error(monkeypatch, ui_result):
     text, is_error = _claude(monkeypatch, ui_result)
     assert is_error
     assert text.startswith("Error: could not edit the cell. No notebook was found")
     assert _agent(ui_result).startswith("Error: could not edit the cell. No notebook was found")
+
+
+def test_false_answer_is_the_notebook_not_found_error(monkeypatch):
+    # The frontend answers False when it finds no notebook (#573).
+    assert _claude(monkeypatch, False) == (NOTEBOOK_NOT_FOUND_ERROR, True)
+    assert _agent(False) == NOTEBOOK_NOT_FOUND_ERROR
 
 
 def test_old_frontend_success_is_not_reported_as_failure(monkeypatch):
