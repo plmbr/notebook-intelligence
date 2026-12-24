@@ -48,8 +48,8 @@ def test_refusal_is_an_error(monkeypatch):
 def test_missing_notebook_is_an_error(monkeypatch, ui_result):
     text, is_error = _claude(monkeypatch, ui_result)
     assert is_error
-    assert text.startswith("Error: could not find the notebook")
-    assert _agent(ui_result).startswith("Error: could not find the notebook")
+    assert text.startswith("Error: could not edit the cell. No notebook was found")
+    assert _agent(ui_result).startswith("Error: could not edit the cell. No notebook was found")
 
 
 def test_old_frontend_success_is_not_reported_as_failure(monkeypatch):

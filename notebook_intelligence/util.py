@@ -722,6 +722,22 @@ class ThreadSafeWebSocketConnector():
     self.io_loop.asyncio_loop.call_soon_threadsafe(callback, *args)
 
 
+# Success answers of the rename-notebook and save-notebook frontend commands.
+RENAME_NOTEBOOK_SUCCESS = "Successfully renamed notebook"
+SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
+
+
+def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
+    """Tool text for a notebook UI command that did not confirm its edit.
+
+    The frontend answers `"void"` when the request's notebook is no longer
+    open, and an `Error: ...` string when it refused the command (#555).
+    """
+    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
+        return ui_cmd_response
+    return f"Error: could not {action}. No notebook was found: it may have been closed, or none is open."
+
+
 def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
     """Map the set-cell-type-and-source answer to `(tool text, is_error)`.
 
@@ -733,4 +749,4 @@ def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
     if ui_cmd_response is True:
         # What a frontend from before #557 answers after a successful edit.
         return "Updated the cell.", False
-    return "Error: could not find the notebook to edit. The cell was left unchanged.", True
+    return notebook_unavailable_error("edit the cell", ui_cmd_response), True
