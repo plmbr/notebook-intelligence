@@ -31,14 +31,19 @@ import {
   WidgetType
 } from '@codemirror/view';
 
+import type { Cell } from '@jupyterlab/cells';
 import { CodeCell } from '@jupyterlab/cells';
+import { resolveCellIndex } from './cell-index';
+import { resolveUnlockedCell } from './cell-protection';
 import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
 import { runKeepingEditMode } from './notebook-edit-mode';
+import { runSingleCell } from './run-cell';
 import { runCellWithKernel } from './run-cell-kernel';
-import { ISharedNotebook } from '@jupyter/ydoc';
+import { applyCellTypeAndSourceEdit } from './cell-edit';
+import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
 
@@ -54,6 +59,7 @@ import {
 
 import {
   INotebookTracker,
+  Notebook,
   NotebookActions,
   NotebookMode,
   NotebookPanel
@@ -2224,10 +2230,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length);
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         return {
-          type: model.cells[args.cellIndex as number].cell_type,
-          source: model.cells[args.cellIndex as number].source
+          type: model.cells[cellIndex].cell_type,
+          source: model.cells[cellIndex].source
         };
       }
     });
@@ -2239,19 +2249,26 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-
-        const cellIndex = args.cellIndex as number;
-        const cellType = args.cellType as 'code' | 'markdown';
-        const cell = model.getCell(cellIndex);
-
-        model.deleteCell(cellIndex);
-        model.insertCell(cellIndex, {
-          cell_type: cellType,
-          metadata: cell.metadata,
-          source: args.source as string
-        });
-
-        return true;
+        return applyCellTypeAndSourceEdit(
+          {
+            cells: model.cells,
+            transact: fn => model.transact(fn),
+            deleteCell: index => model.deleteCell(index),
+            insertCell: (index, cell) =>
+              model.insertCell(index, cell as SharedCell.Cell),
+            // JupyterLab refuses a type change here too.
+            isPendingInput: index => {
+              const cellWidget = np.content.widgets[index];
+              return (
+                cellWidget instanceof CodeCell &&
+                cellWidget.outputArea.pendingInput
+              );
+            }
+          },
+          args.cellIndex,
+          args.cellType,
+          args.source
+        );
       }
     });
 
@@ -2273,7 +2290,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveCellIndex(
+          args.cellIndex,
+          np.content.widgets.length
+        );
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         const cell = np.content.widgets[cellIndex];
 
@@ -2294,7 +2317,13 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length, {
+          forInsert: true,
+          outcome: 'No cell was inserted.'
+        });
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
         const cellType = args.cellType as 'code' | 'markdown';
 
         model.insertCell(cellIndex, {
@@ -2314,7 +2343,14 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = args.cellIndex as number;
+        const cellIndex = resolveUnlockedCell(
+          model.cells,
+          args.cellIndex,
+          'delete'
+        );
+        if (typeof cellIndex === 'string') {
+          return cellIndex;
+        }
 
         model.deleteCell(cellIndex);
 
@@ -2340,10 +2376,12 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
-        // currently-focused notebook; calling NotebookActions.run with our
+        // currently-focused notebook; calling NotebookActions with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        const result = await runCellWithKernel(
+        const actions = NotebookActions as Partial<typeof NotebookActions> &
+          Pick<typeof NotebookActions, 'run'>;
+        return runCellWithKernel(
           {
             get hasNoKernel() {
               return sessionContext.hasNoKernel;
@@ -2361,13 +2399,51 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           cell => cell.model.type === 'code',
           // Wrapped after any kernel start, so the user's state is read
           // when the cell actually runs.
-          cellIndex =>
-            runKeepingEditMode(
+          cellIndex => {
+            const targetCell = notebook.widgets[cellIndex];
+            return runKeepingEditMode(
               notebook,
               cellIndex,
-              () => {
-                notebook.activeCellIndex = cellIndex;
-                return NotebookActions.run(notebook, sessionContext);
+              async keepingUserView => {
+                const result = await runSingleCell<Notebook, Cell>(
+                  notebook,
+                  cellIndex,
+                  {
+                    runCells: actions.runCells
+                      ? (nb, cells) =>
+                          actions.runCells!(nb, cells, sessionContext)
+                      : undefined,
+                    run: nb => NotebookActions.run(nb, sessionContext),
+                    isCodeCell: cell => cell.model.type === 'code',
+                    executionCount: cell =>
+                      cell.isDisposed || !(cell instanceof CodeCell)
+                        ? null
+                        : cell.model.executionCount,
+                    onExecutionScheduled: listener => {
+                      const slot = (
+                        _: unknown,
+                        args: { notebook: Notebook; cell: Cell }
+                      ) => listener(args.cell);
+                      NotebookActions.executionScheduled.connect(slot);
+                      return () =>
+                        NotebookActions.executionScheduled.disconnect(slot);
+                    }
+                  }
+                );
+                // runCells leaves the active cell alone, so JupyterLab
+                // scrolls back to the user's cell; bring the one the agent
+                // ran into view. scrollToItem only scrolls: scrollToCell
+                // would activate the cell and move focus into its editor,
+                // away from whatever the user is doing. While the user is
+                // editing, their view is kept instead.
+                if (
+                  !keepingUserView &&
+                  !np.isDisposed &&
+                  !targetCell.isDisposed
+                ) {
+                  void notebook.scrollToItem(cellIndex, 'smart');
+                }
+                return result;
               },
               {
                 setMode: setMode
@@ -2400,11 +2476,9 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
                   }
                 }
               }
-            )
+            );
+          }
         );
-        if (typeof result === 'string') {
-          return result;
-        }
       }
     });
 

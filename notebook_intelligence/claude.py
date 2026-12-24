@@ -28,12 +28,13 @@ from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.claude_sessions import CONTROL_SLASH_COMMANDS
 from notebook_intelligence.claude_extension_mcp import EXTENSION_MCP_SERVER_NAME, ExtensionToolTurn, build_extension_mcp_tools
 from notebook_intelligence.feature_flags import is_external_ui_tools_active
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from notebook_intelligence._version import __version__ as NBI_VERSION
 import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, is_cell_index_error, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -41,6 +42,7 @@ from notebook_intelligence.inline_completion import (
     is_chatbook_inline_language,
 )
 from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
+from notebook_intelligence.util import describe_cell_edit_result
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
@@ -2426,7 +2428,7 @@ async def get_cell_type_and_source(args) -> str:
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(ui_cmd_response, is_error=is_cell_index_error(ui_cmd_response))
 
 
 @tool(
@@ -2472,6 +2474,8 @@ async def get_cell_output(args) -> str:
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": args['cell_index']})
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
+    if is_cell_index_error(ui_cmd_response):
+        return tool_text_response(ui_cmd_response, is_error=True)
     if ui_cmd_response == "":
         return tool_text_response(EMPTY_CELL_OUTPUT)
 
@@ -2494,7 +2498,7 @@ async def set_cell_type_and_source(args) -> str:
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or Python code source
     """
     response = get_current_response()
@@ -2502,7 +2506,8 @@ async def set_cell_type_and_source(args) -> str:
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    text, is_error = describe_cell_edit_result(ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("delete-cell", "Deletes the cell at zero-based index.", {"cell_index": int})
 async def delete_cell(args) -> str:
@@ -2542,13 +2547,15 @@ async def run_cell(args) -> str:
     Args:
         cell_index: Zero based cell index
     """
+    cell_index = normalize_cell_index(args.get('cell_index'))
+    if isinstance(cell_index, str):
+        return tool_text_response(cell_index, is_error=True)
     response = get_current_response()
 
-    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": args['cell_index'] if args['cell_index'] is not None else 0})
-    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
-        return tool_text_response(ui_cmd_response, is_error=True)
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})
 
-    return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
+    text, is_error = describe_run_cell_result(cell_index, ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("save-notebook", "Saves the changes in the notebook this request is working on to disk.", {})
 async def save_notebook(args) -> str:

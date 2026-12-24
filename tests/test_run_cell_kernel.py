@@ -31,5 +31,7 @@ def test_claude_passes_frontend_error_through_as_error(monkeypatch):
 
 
 def test_successful_run_is_still_reported(monkeypatch):
-    assert _agent_run_cell("void") == "Ran the cell at index: 1"
-    assert _claude_run_cell(monkeypatch, "void") == ("Ran the cell at index: 1", False)
+    # The frontend confirms the run with its status (#556).
+    ran = {"cellIndex": 1, "status": "ok"}
+    assert _agent_run_cell(ran) == "Ran the cell at index: 1"
+    assert _claude_run_cell(monkeypatch, ran) == ("Ran the cell at index: 1", False)

@@ -7,6 +7,7 @@ import logging
 import notebook_intelligence.api as nbapi
 from notebook_intelligence.api import BuiltinToolset
 from notebook_intelligence.i18n import TranslationBundle
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
 from pathlib import Path
 import subprocess
@@ -19,7 +20,9 @@ from notebook_intelligence.util import (
     SAVE_NOTEBOOK_SUCCESS,
     created_path,
     creation_failure_message,
+    describe_cell_edit_result,
     get_jupyter_root_dir,
+    is_cell_index_error,
     notebook_unavailable_error,
     redact_env_secrets,
     safe_jupyter_path,
@@ -402,6 +405,8 @@ async def get_cell_output(
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": cell_index})
     if ui_cmd_response is False:
         return NOTEBOOK_NOT_FOUND_ERROR
+    if is_cell_index_error(ui_cmd_response):
+        return ui_cmd_response
     if ui_cmd_response == "":
         return EMPTY_CELL_OUTPUT
 
@@ -414,7 +419,7 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or code source
     """
     response = args["response"]
@@ -422,7 +427,8 @@ async def set_cell_type_and_source(cell_index: int, cell_type: str, source: str,
     if ui_cmd_response is False:
         return NOTEBOOK_NOT_FOUND_ERROR
 
-    return str(ui_cmd_response)
+    text, _ = describe_cell_edit_result(ui_cmd_response)
+    return text
 
 @nbapi.auto_approve
 @nbapi.tool
@@ -465,13 +471,15 @@ async def run_cell(cell_index: int, **args) -> str:
     Args:
         cell_index: Zero based cell index
     """
+    cell_index = normalize_cell_index(cell_index)
+    if isinstance(cell_index, str):
+        return cell_index
     response = args["response"]
 
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})
-    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
-        return ui_cmd_response
 
-    return f"Ran the cell at index: {cell_index}"
+    text, _ = describe_run_cell_result(cell_index, ui_cmd_response)
+    return text
 
 @nbapi.auto_approve
 @nbapi.tool

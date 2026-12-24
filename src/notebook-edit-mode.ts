@@ -46,11 +46,14 @@ export interface IKeepEditModeOptions<TFocus> {
  * Nothing is restored when the agent runs the Markdown cell being edited
  * (running renders it), or when the notebook cannot change mode without
  * focusing.
+ *
+ * `run` is told whether the user's view is being kept, so it can leave
+ * out a scroll of its own to the agent's cell.
  */
 export async function runKeepingEditMode<T, TFocus>(
   notebook: IModalNotebook,
   targetIndex: number,
-  run: () => Promise<T>,
+  run: (keepingUserView: boolean) => Promise<T>,
   options: IKeepEditModeOptions<TFocus>
 ): Promise<T> {
   const { setMode } = options;
@@ -62,7 +65,7 @@ export async function runKeepingEditMode<T, TFocus>(
     notebook.mode !== 'edit' ||
     (runIndex === userIndex && options.isMarkdownCell(runIndex))
   ) {
-    return run();
+    return run(false);
   }
   const editorHadFocus = options.editorHasFocus();
   const focused = options.focusedElement();
@@ -71,7 +74,7 @@ export async function runKeepingEditMode<T, TFocus>(
   let running: Promise<T>;
   let viewRestored: Promise<void>;
   try {
-    running = run();
+    running = run(true);
   } finally {
     notebook.activeCellIndex = userIndex;
     viewRestored = options.restoreView(offset, userIndex);

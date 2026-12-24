@@ -134,6 +134,18 @@ class FakeNotebook {
     return finish;
   }
 
+  // NotebookActions.runCells for one cell (#556): the same, except that the
+  // active cell, and so the cell handleRunState scrolls to, stays put.
+  runCellsAction(target: number, finish: Promise<boolean>): Promise<boolean> {
+    const wasFocused = this.hasFocus();
+    this.setMode('command', true);
+    if (this.markdown.has(target)) {
+      this.rendered.add(target);
+    }
+    void this.handleRunState(wasFocused);
+    return finish;
+  }
+
   private async handleRunState(wasFocused: boolean): Promise<void> {
     await this.scrollToItem(this._active).catch(() => undefined);
     if (wasFocused || this.mode === 'edit') {
@@ -386,5 +398,50 @@ describe('runKeepingEditMode', () => {
 
     expect(notebook.mode).toBe('edit');
     expect(notebook.activeCellIndex).toBe(3);
+  });
+
+  it('keeps the user in place when the run leaves the active cell alone, as runCells does', async () => {
+    const notebook = new FakeNotebook('edit', 30, 'editor 30');
+    notebook.offset = 2800;
+
+    await runKeepingEditMode(
+      notebook,
+      2,
+      () => notebook.runCellsAction(2, Promise.resolve(true)),
+      options(notebook)
+    );
+    await allTimers();
+
+    expect(notebook.mode).toBe('edit');
+    expect(notebook.focus).toBe('editor 30');
+    expect(notebook.activeCellIndex).toBe(30);
+    expect(notebook.offset).toBe(2800);
+  });
+
+  it("tells the run whether the user's view is being kept", async () => {
+    const editing = new FakeNotebook('edit', 30, 'editor 30');
+    const keptRun = jest.fn(() =>
+      editing.runCellsAction(2, Promise.resolve(true))
+    );
+    await runKeepingEditMode(editing, 2, keptRun, options(editing));
+    expect(keptRun).toHaveBeenCalledWith(true);
+
+    const browsing = new FakeNotebook('command', 30, 'cell 30');
+    const plainRun = jest.fn(() =>
+      browsing.runCellsAction(2, Promise.resolve(true))
+    );
+    await runKeepingEditMode(browsing, 2, plainRun, options(browsing));
+    expect(plainRun).toHaveBeenCalledWith(false);
+
+    const old = new FakeNotebook('edit', 30, 'editor 30');
+    const oldRun = jest.fn(() => old.runAction(2, Promise.resolve(true)));
+    await runKeepingEditMode(
+      old,
+      2,
+      oldRun,
+      options(old, { hasSetMode: false })
+    );
+    expect(oldRun).toHaveBeenCalledWith(false);
+    await allTimers();
   });
 });
