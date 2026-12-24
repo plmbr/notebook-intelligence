@@ -1,10 +1,11 @@
 // Copyright (c) Mehmet Bektas <mbektasgh@outlook.com>
 
+import { applyCellTypeAndSourceEdit } from '../../src/cell-edit';
+import { resolveCellIndex } from '../../src/cell-index';
 import {
   isCellDeletable,
   isCellEditable,
-  resolveUnlockedCell,
-  setUnlockedCellTypeAndSource
+  resolveUnlockedCell
 } from '../../src/cell-protection';
 
 describe('isCellEditable / isCellDeletable', () => {
@@ -38,17 +39,24 @@ describe('resolveUnlockedCell', () => {
     }
   );
 
-  it.each(['edit', 'delete'] as const)(
+  it.each([
+    ['edit', 'The cell was left unchanged.'],
+    ['delete', 'No cell was deleted.']
+  ] as const)(
     '%s refuses an index that names no cell before reading the lock',
-    action => {
-      const cells = [UNDELETABLE, UNDELETABLE];
-      for (const cellIndex of [-1, 2, 1.5, '-1', 'one', undefined]) {
+    (action, outcome) => {
+      const cells = [UNDELETABLE, UNDELETABLE, READ_ONLY];
+      for (const cellIndex of [-1, 3, 1.5, '-1', 'one', undefined]) {
+        // The same check and wording as the other index-based tools (#561).
         expect(resolveUnlockedCell(cells, cellIndex, action)).toBe(
-          `Error: cell_index must be an integer from 0 to 1, not ${String(cellIndex)}.`
+          resolveCellIndex(cellIndex, 3, { outcome })
         );
       }
+      expect(resolveUnlockedCell(cells, -1, action)).toBe(
+        `Error: cell_index must be an integer from 0 to 2, not -1. ${outcome}`
+      );
       expect(resolveUnlockedCell([], 0, action)).toBe(
-        'Error: the notebook has no cells.'
+        `Error: the notebook has no cells. ${outcome}`
       );
     }
   );
@@ -74,7 +82,7 @@ describe('resolveUnlockedCell', () => {
   });
 });
 
-describe('setUnlockedCellTypeAndSource', () => {
+describe('applyCellTypeAndSourceEdit on locked cells', () => {
   function makeCell(cellType: string, metadata: Record<string, unknown>) {
     const cell = {
       id: `${cellType}-cell`,
@@ -83,6 +91,13 @@ describe('setUnlockedCellTypeAndSource', () => {
       source: 'old',
       setSource(source: string) {
         cell.source = source;
+      },
+      toJSON() {
+        return {
+          id: cell.id,
+          cell_type: cell.cell_type,
+          metadata: cell.metadata
+        };
       }
     };
     return cell;
@@ -92,6 +107,7 @@ describe('setUnlockedCellTypeAndSource', () => {
     const cells: Array<Record<string, unknown>> = [cell];
     return {
       cells: cells as unknown as ReturnType<typeof makeCell>[],
+      transact: jest.fn((fn: () => void) => fn()),
       deleteCell: jest.fn((index: number) => {
         cells.splice(index, 1);
       }),
@@ -107,7 +123,9 @@ describe('setUnlockedCellTypeAndSource', () => {
   it('edits a same-type undeletable cell in place', () => {
     const cell = makeCell('code', SOLUTION);
     const model = makeModel(cell);
-    expect(setUnlockedCellTypeAndSource(model, 0, 'code', 'answer')).toBe(true);
+    expect(applyCellTypeAndSourceEdit(model, 0, 'code', 'answer')).toBe(
+      'Updated the source of cell 0.'
+    );
     expect(model.cells[0]).toBe(cell);
     expect(cell.id).toBe('code-cell');
     expect(cell.source).toBe('answer');
@@ -119,7 +137,7 @@ describe('setUnlockedCellTypeAndSource', () => {
   it('refuses a type change of an undeletable cell', () => {
     const cell = makeCell('code', SOLUTION);
     const model = makeModel(cell);
-    expect(setUnlockedCellTypeAndSource(model, 0, 'markdown', 'x')).toMatch(
+    expect(applyCellTypeAndSourceEdit(model, 0, 'markdown', 'x')).toMatch(
       /^Error: cell 0 is protected from deletion .*changing its type would replace it/
     );
     expect(model.cells[0]).toBe(cell);
@@ -132,7 +150,7 @@ describe('setUnlockedCellTypeAndSource', () => {
     cellType => {
       const cell = makeCell('code', { editable: false });
       const model = makeModel(cell);
-      expect(setUnlockedCellTypeAndSource(model, 0, cellType, 'x')).toBe(
+      expect(applyCellTypeAndSourceEdit(model, 0, cellType, 'x')).toBe(
         'Error: cell 0 is read-only (its metadata has "editable": false), so it was left unchanged. Ask the user to make it editable first.'
       );
       expect(cell.source).toBe('old');
@@ -143,19 +161,22 @@ describe('setUnlockedCellTypeAndSource', () => {
   it('replaces an unlocked cell on a type change, keeping its metadata', () => {
     const metadata = { tags: ['a'] };
     const model = makeModel(makeCell('code', metadata));
-    expect(setUnlockedCellTypeAndSource(model, 0, 'markdown', 'x')).toBe(true);
+    expect(applyCellTypeAndSourceEdit(model, 0, 'markdown', 'x')).toBe(
+      'Changed cell 0 to markdown and updated its source.'
+    );
     expect(model.deleteCell).toHaveBeenCalledWith(0);
     expect(model.insertCell).toHaveBeenCalledWith(0, {
+      id: 'code-cell',
       cell_type: 'markdown',
       metadata,
       source: 'x'
     });
   });
 
-  it('refuses an index that names no cell without touching the model', () => {
-    const model = makeModel(makeCell('code', {}));
-    expect(setUnlockedCellTypeAndSource(model, -1, 'code', 'x')).toBe(
-      'Error: cell_index must be an integer from 0 to 0, not -1.'
+  it('refuses an index that names no cell without touching a locked model', () => {
+    const model = makeModel(makeCell('code', { editable: false }));
+    expect(applyCellTypeAndSourceEdit(model, -1, 'code', 'x')).toMatch(
+      /^Error: cell_index must be an integer from 0 to 0, not -1\./
     );
     expect(model.deleteCell).not.toHaveBeenCalled();
   });

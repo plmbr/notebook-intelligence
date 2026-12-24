@@ -45,9 +45,10 @@ def test_set_cell_refusal_is_an_error(monkeypatch):
 
 
 def test_set_cell_success_is_not_an_error(monkeypatch):
+    updated = "Updated the source of cell 2."
     assert _claude(
-        monkeypatch, claude.set_cell_type_and_source, SET_ARGS, True
-    ) == ("True", False)
+        monkeypatch, claude.set_cell_type_and_source, SET_ARGS, updated
+    ) == (updated, False)
 
 
 def test_delete_cell_refusal_is_an_error(monkeypatch):
