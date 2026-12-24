@@ -36,10 +36,6 @@ BUILTIN_NOTEBOOK_TOOLS = [
         toolsets.set_cell_type_and_source,
         {"cell_index": 0, "cell_type": "code", "source": "x"},
     ),
-    (
-        toolsets.insert_cell,
-        {"cell_index": 0, "cell_type": "code", "source": "x"},
-    ),
 ]
 
 CLAUDE_NOTEBOOK_TOOLS = [
@@ -48,10 +44,6 @@ CLAUDE_NOTEBOOK_TOOLS = [
     (claude.get_cell_output, {"cell_index": 0}),
     (
         claude.set_cell_type_and_source,
-        {"cell_index": 0, "cell_type": "code", "source": "x"},
-    ),
-    (
-        claude.insert_cell,
         {"cell_index": 0, "cell_type": "code", "source": "x"},
     ),
 ]
@@ -67,6 +59,28 @@ def test_claude_tool_reports_missing_notebook(monkeypatch, tool, args):
     text, is_error = _run_claude(monkeypatch, tool, False, args)
 
     assert text == NOTEBOOK_NOT_FOUND_ERROR
+    assert is_error is True
+
+
+def test_builtin_insert_cell_reports_missing_notebook():
+    # insert-cell treats any answer other than True as a failed edit (#558),
+    # which covers the False the frontend now passes through.
+    text = _run_builtin(
+        toolsets.insert_cell, False, cell_index=0, cell_type="code", source="x"
+    )
+
+    assert text.startswith("Error: could not insert the cell.")
+
+
+def test_claude_insert_cell_reports_missing_notebook(monkeypatch):
+    text, is_error = _run_claude(
+        monkeypatch,
+        claude.insert_cell,
+        False,
+        {"cell_index": 0, "cell_type": "code", "source": "x"},
+    )
+
+    assert text.startswith("Error: could not insert the cell.")
     assert is_error is True
 
 
