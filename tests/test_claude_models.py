@@ -10,9 +10,11 @@ import pytest
 def clear_cache():
     """Clear the model cache (and its endpoint marker) around each test."""
     import notebook_intelligence.claude as claude_module
+    claude_module.reset_claude_model_backoff()
     claude_module._claude_models_cache.clear()
     claude_module._claude_models_cache_endpoint = None
     yield
+    claude_module.reset_claude_model_backoff()
     claude_module._claude_models_cache.clear()
     claude_module._claude_models_cache_endpoint = None
 
@@ -233,8 +235,69 @@ def _catalog(*ids):
     return Mock(data=[Mock(id=i, display_name=i, max_input_tokens=200000) for i in ids])
 
 
+@pytest.fixture
+def catalog_clock(monkeypatch):
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr("notebook_intelligence.claude.time", clock)
+    return clock.monotonic
+
+
+def _http_error(status):
+    error = Exception("catalog unavailable")
+    error.status_code = status
+    return error
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_unavailable_catalog_does_not_delay_each_completion(managed_file, catalog_clock, status):
+    from notebook_intelligence import claude
+
+    url = "https://gateway.example.com"
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        api.api_key = "test"
+        catalog = api.with_options.return_value.models.list
+        catalog.side_effect = [_http_error(status), _catalog("claude-haiku-4-6")]
+        token = Mock(is_cancel_requested=False)
+        for _ in range(2):
+            model = claude.ClaudeCodeInlineCompletionModel("haiku", base_url=url)
+            for _ in range(10):
+                model.inline_completions("", "", "python", "test.ipynb", None, token)
+            catalog_clock.return_value += 3600
+        catalog.assert_called_once()
+        assert api.messages.create.call_count == 20
+        assert api.messages.create.call_args.kwargs["model"] == claude.CLAUDE_DEFAULT_INLINE_COMPLETION_MODEL
+        claude.fetch_claude_models(base_url=url)
+        api.models.list.assert_not_called()
+        # A different credential must be able to discover models immediately.
+        other = claude.ClaudeChatModel("haiku", api_key="other", base_url=url)
+        assert other._request_model_id() == "claude-haiku-4-6"
+        assert catalog.call_count == 2
+
+
+@pytest.mark.parametrize("error", [ConnectionError(), _http_error(429), _http_error(503)])
+def test_background_failure_backs_off_direct_lookups(managed_file, catalog_clock, error):
+    from notebook_intelligence import claude
+
+    url = "https://gateway.example.com"
+    with patch.object(claude, "_create_anthropic_client") as client:
+        api = client.return_value
+        api.models.list.side_effect = error
+        claude.fetch_claude_models(base_url=url)
+        catalog = api.with_options.return_value.models.list
+        catalog.return_value = _catalog("claude-sonnet-4-6")
+        model = claude.ClaudeChatModel("sonnet", base_url=url)
+        catalog_clock.return_value += 59
+        assert model._request_model_id() == claude.CLAUDE_DEFAULT_CHAT_MODEL
+        catalog.assert_not_called()
+        catalog_clock.return_value += 1
+        assert model._request_model_id() == "claude-sonnet-4-6"
+        catalog.assert_called_once()
+
+
 @pytest.mark.parametrize("managed", [True, False])
-def test_gateway_alias_retries_then_prefers_minor_version_over_date(managed_file, managed):
+def test_gateway_alias_retries_then_prefers_minor_version_over_date(managed_file, managed, catalog_clock):
     from notebook_intelligence import claude
 
     if managed:
@@ -246,7 +309,9 @@ def test_gateway_alias_retries_then_prefers_minor_version_over_date(managed_file
         catalog.side_effect = [TimeoutError(), _catalog("claude-opus-4-20250514", newest)]
         model = claude.ClaudeChatModel("opus", base_url="https://gateway.example.com")
         catalog.assert_not_called()
-        for expected in [claude._CLAUDE_API_DEFAULTS["opus"], newest, newest]:
+        fallback = claude._CLAUDE_API_DEFAULTS["opus"]
+        for elapsed, expected in [(0, fallback), (59, fallback), (1, newest), (60, newest)]:
+            catalog_clock.return_value += elapsed
             model.completions([], response=Mock())
             assert api.messages.stream.call_args.kwargs["model"] == expected
         assert catalog.call_count == 2
@@ -283,7 +348,7 @@ def test_retry_after_busy_catalog_ignores_other_endpoint(managed_file):
 
 
 @pytest.mark.parametrize("selection", ["", "claude-sonnet-4"])
-def test_listed_prefix_stays_within_allowed_version(managed_file, selection):
+def test_listed_prefix_stays_within_allowed_version(managed_file, selection, catalog_clock):
     from notebook_intelligence import claude
 
     managed_file.write_text('{"availableModels": ["claude-sonnet-4"], "enforceAvailableModels": true}')
@@ -296,6 +361,7 @@ def test_listed_prefix_stays_within_allowed_version(managed_file, selection):
         model = claude.ClaudeChatModel(selection)
         catalog.assert_not_called()
         for expected in ["claude-sonnet-4-6", "claude-sonnet-4-10"]:
+            catalog_clock.return_value += 60
             model.completions([], response=Mock())
             assert api.messages.stream.call_args.kwargs["model"] == expected
 

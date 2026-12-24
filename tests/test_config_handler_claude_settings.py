@@ -100,6 +100,32 @@ def _post(config, body, feature_policies=None, string_overrides=None, manager=No
     return _on_disk(config).get("claude_settings")
 
 
+def test_catalog_backoff_resets_only_on_changed_settings(config):
+    _store(config, claude_settings=PANEL_PAYLOAD)
+    with patch("notebook_intelligence.extension.reset_claude_model_backoff") as reset:
+        _post(config, {"claude_settings": PANEL_PAYLOAD})
+        reset.assert_not_called()
+        _post(config, {"claude_settings": {"base_url": "https://gateway.example.com"}})
+        reset.assert_called_once()
+
+
+def test_manual_refresh_retries_unavailable_catalog(config):
+    from notebook_intelligence import claude
+    from notebook_intelligence.extension import UpdateProviderModelsHandler
+
+    handler = MagicMock(spec=UpdateProviderModelsHandler)
+    handler.request = MagicMock(body=b'{"provider": "claude"}')
+    handler.current_user = "test"
+    with patch("notebook_intelligence.extension.ai_service_manager", _manager(config)), \
+         patch.object(claude, "_create_anthropic_client") as client, \
+         patch.object(claude, "_claude_models_retry_after", {claude._endpoint_identity(): float("inf")}), \
+         patch.object(claude, "_claude_models_cache", []), \
+         patch.object(claude, "_claude_models_cache_endpoint", None):
+        client.return_value.models.list.return_value.data = []
+        UpdateProviderModelsHandler.post(handler)
+        client.return_value.models.list.assert_called_once()
+
+
 class TestClaudeSettingsPostMergesStoredKeys:
     def test_managed_panel_echo_preserves_original_choices(self, config, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"

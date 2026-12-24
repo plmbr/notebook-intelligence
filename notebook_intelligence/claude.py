@@ -950,6 +950,16 @@ _claude_models_cache: list[dict] = []
 # another endpoint's model list would send it an id it doesn't serve.
 _claude_models_cache_endpoint: Optional[tuple] = None
 _claude_models_fetch_lock = threading.Lock()
+# Shared by background discovery and direct requests, including new model instances.
+_claude_models_retry_after: dict[tuple, float] = {}
+
+
+def reset_claude_model_backoff() -> None:
+    """Allow discovery after a settings change or explicit refresh."""
+    global _claude_models_retry_after
+    # An in-flight lookup using the old settings must not reinstate its failure.
+    _claude_models_retry_after = {}
+
 
 def get_claude_models() -> list[dict]:
     """Managed choices take precedence even when an API catalog is cached."""
@@ -1329,6 +1339,10 @@ def _fetch_api_models(api_key: str = None, base_url: str = None, *, request_clie
     if not _claude_models_fetch_lock.acquire(blocking=False):
         return _claude_models_cache
     try:
+        endpoint = _endpoint_identity(api_key, base_url)
+        retry_after = _claude_models_retry_after
+        if time.monotonic() < retry_after.get(endpoint, 0):
+            return _claude_models_cache
         try:
             if request_client is None:
                 client = _create_anthropic_client(api_key, base_url)
@@ -1352,10 +1366,16 @@ def _fetch_api_models(api_key: str = None, base_url: str = None, *, request_clie
             global _claude_models_cache_endpoint
             _claude_models_cache.clear()
             _claude_models_cache.extend(models)
-            _claude_models_cache_endpoint = _endpoint_identity(api_key, base_url)
+            _claude_models_cache_endpoint = endpoint
+            retry_after.pop(endpoint, None)
             log.info(f"Fetched {len(models)} Claude models: {[m['id'] + ' (' + m['name'] + ')' for m in models]}")
             return models
         except Exception as e:
+            # Gateways may support Messages without exposing the Models API.
+            if getattr(e, "status_code", None) in (401, 403, 404):
+                retry_after[endpoint] = float("inf")
+            else:
+                retry_after[endpoint] = time.monotonic() + 60
             log.warning(f"Failed to fetch Claude models: {e}")
             return _claude_models_cache
     finally:

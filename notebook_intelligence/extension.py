@@ -79,6 +79,7 @@ from notebook_intelligence.claude import (
     invoke_ui_tool,
     managed_claude_models,
     model_info_from_id,
+    reset_claude_model_backoff,
     resolve_permission_mode,
 )
 from notebook_intelligence.claude_mcp_manager import ClaudeMCPManager
@@ -1296,6 +1297,8 @@ class ConfigHandler(APIHandler):
                 if self.string_overrides.get("claude_api_key"):
                     value = dict(value)
                     value["api_key"] = ""
+                if value != stored:
+                    reset_claude_model_backoff()
             elif key == "acp_settings":
                 value = apply_acp_policies(value, self.feature_policies)
                 value = apply_string_overrides(
@@ -1437,6 +1440,7 @@ class UpdateProviderModelsHandler(APIHandler):
             ai_service_manager.ollama_llm_provider.update_chat_model_list()
         elif data.get("provider") == "claude":
             claude_settings = ai_service_manager.nbi_config.claude_settings
+            reset_claude_model_backoff()
             fetch_claude_models(
                 api_key=claude_settings.get('api_key', None),
                 base_url=claude_settings.get('base_url', None)
