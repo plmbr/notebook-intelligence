@@ -36,6 +36,10 @@ import {
   resolveUnlockedCell,
   setUnlockedCellTypeAndSource
 } from './cell-protection';
+import {
+  RENAME_NOTEBOOK_SUCCESS,
+  renamedNotebookPath
+} from './task-target-notebook';
 import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
@@ -133,6 +137,7 @@ import {
   markdownToComment,
   waitForDuration
 } from './utils';
+import { pollUntil } from './poll-until';
 import { cellOutputAsContextBundle } from './cell-output-bundle';
 import { claimMCPTempFileName } from './mcp-config-temp-file';
 import { saveMCPConfig } from './mcp-config-save';
@@ -1123,35 +1128,28 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
     ): Promise<boolean> => {
       const isNotebook = filePath.endsWith('.ipynb');
 
-      return new Promise<boolean>((resolve, reject) => {
-        const checkIfActive = () => {
+      return pollUntil(
+        () => {
           const activeFilePath =
             ActiveDocumentWatcher.activeDocumentInfo.filePath;
           const filePathToCheck = filePath;
           const currentWidget = app.shell.currentWidget;
-          if (
+          return Boolean(
             activeFilePath === filePathToCheck &&
-            ((isNotebook &&
-              currentWidget instanceof NotebookPanel &&
-              currentWidget.content.activeCell &&
-              currentWidget.content.activeCell.node.contains(
-                document.activeElement
-              )) ||
-              (!isNotebook &&
-                currentWidget instanceof FileEditorWidget &&
-                currentWidget.content.editor.hasFocus()))
-          ) {
-            resolve(true);
-          } else {
-            setTimeout(checkIfActive, 200);
-          }
-        };
-        checkIfActive();
-
-        waitForDuration(10000).then(() => {
-          resolve(false);
-        });
-      });
+              ((isNotebook &&
+                currentWidget instanceof NotebookPanel &&
+                currentWidget.content.activeCell &&
+                currentWidget.content.activeCell.node.contains(
+                  document.activeElement
+                )) ||
+                (!isNotebook &&
+                  currentWidget instanceof FileEditorWidget &&
+                  currentWidget.content.editor.hasFocus()))
+          );
+        },
+        200,
+        10000
+      );
     };
 
     const panel = new Panel();
@@ -1477,12 +1475,22 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             });
           }
 
-          contents.save(newNBFile.path, {
+          await contents.save(newNBFile.path, {
             content: nbFileContent,
             format: 'json',
             type: 'notebook'
           });
-          docManager.openOrReveal(newNBFile.path);
+          const newNBWidget = docManager.openOrReveal(newNBFile.path);
+          // Cells added before the file finishes loading are replaced by
+          // the load, so the agent's next edit must wait for it. Bounded
+          // like the wait below, since `ready` never settles if loading
+          // fails.
+          if (newNBWidget) {
+            await Promise.race([
+              newNBWidget.context.ready,
+              waitForDuration(10000)
+            ]);
+          }
 
           await waitForFileToBeActive(newNBFile.path);
 
@@ -1690,28 +1698,47 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
 
     app.commands.addCommand(CommandIDs.renameNotebook, {
       execute: async args => {
-        const activeWidget = app.shell.currentWidget;
-        if (activeWidget instanceof NotebookPanel) {
-          const oldPath = activeWidget.context.path;
-          const oldParentPath = path.dirname(oldPath);
-          let newPath = path.join(oldParentPath, args.newName as string);
-          if (path.extname(newPath) !== '.ipynb') {
-            newPath += '.ipynb';
-          }
-
-          if (path.dirname(newPath) !== oldParentPath) {
-            return 'Failed to rename notebook. New path is outside the old parent directory';
-          }
-
-          try {
-            await app.serviceManager.contents.rename(oldPath, newPath);
-            return 'Successfully renamed notebook';
-          } catch (error) {
-            return `Failed to rename notebook: ${error}`;
-          }
-        } else {
-          return 'Cannot rename non notebook files';
+        const np = resolveTargetNotebook(args);
+        if (!np) {
+          return 'Error: could not find the notebook to rename.';
         }
+        const oldPath = np.context.path;
+        const newPath = renamedNotebookPath(oldPath, args.newName as string);
+
+        if (path.dirname(newPath) !== path.dirname(oldPath)) {
+          return 'Failed to rename notebook. New path is outside the old parent directory';
+        }
+
+        try {
+          await app.serviceManager.contents.rename(oldPath, newPath);
+          return RENAME_NOTEBOOK_SUCCESS;
+        } catch (error) {
+          return `Failed to rename notebook: ${error}`;
+        }
+      }
+    });
+
+    app.commands.addCommand(CommandIDs.saveNotebook, {
+      execute: async args => {
+        const np = resolveTargetNotebook(args);
+        if (!np) {
+          return 'Error: could not find the notebook to save.';
+        }
+        try {
+          await np.context.save();
+        } catch (error) {
+          return `Error: failed to save the notebook: ${error}`;
+        }
+        try {
+          // docmanager:save, which this replaces, also checkpoints.
+          await np.context.createCheckpoint();
+        } catch (error) {
+          console.warn(
+            'NBI: saved the notebook but could not checkpoint',
+            error
+          );
+        }
+        return 'Saved the notebook';
       }
     });
 
