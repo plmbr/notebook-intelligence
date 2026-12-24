@@ -177,9 +177,13 @@ def test_extended_context_and_alias_precedence(managed_file, monkeypatch):
         "availableModels": ["sonnet[1m]", "opus[1m]"],
         "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "file-opus[1m]"},
     }))
-    assert [m["id"] for m in claude.get_claude_models()] == ["sonnet[1m]", "opus[1m]"]
+    models = claude.get_claude_models()
+    assert [m["id"] for m in models] == ["sonnet[1m]", "opus[1m]"]
+    assert all(m["context_window"] == 1_000_000 for m in models)
     with patch.object(claude, "_create_anthropic_client"):
-        assert claude.ClaudeChatModel("sonnet[1m]").id == "server-sonnet"
+        model = claude.ClaudeChatModel("sonnet[1m]")
+        assert model.id == "server-sonnet"
+        assert model.context_window == 1_000_000
         assert claude.ClaudeChatModel("opus[1m]").id == "file-opus"
         managed_file.unlink()
         assert claude.ClaudeChatModel("sonnet[1m]").id == "server-sonnet"

@@ -919,7 +919,7 @@ def create_compatible_sdk_mcp_server(
     )
     return {"type": "sdk", "name": name, "instance": server}
 
-def model_info_from_id(model_id: str) -> dict:
+def model_info_from_id(model_id: str, *, extended_context: bool = False) -> dict:
     """Get model info, checking cached models first then falling back to defaults."""
     for model in _claude_models_cache:
         if model["id"] == model_id:
@@ -927,7 +927,7 @@ def model_info_from_id(model_id: str) -> dict:
     return {
         "id": model_id,
         "name": model_id,
-        "context_window": 200000,
+        "context_window": 1_000_000 if extended_context or model_id.endswith("[1m]") else 200_000,
     }
 
 # Cache of available Claude models fetched from API.
@@ -1357,6 +1357,8 @@ class _ClaudeAPIModel:
     _resolve_for_request = None
 
     def _configure_api_model(self, selected, preferred, tier, api_key, base_url):
+        # Keep the CLI context hint after resolution strips it from the API ID.
+        self._extended_context = bool(selected and selected.endswith("[1m]"))
         resolve = partial(resolve_default_model, preferred, tier, api_key, base_url, selected=selected)
         self._set_model_info(resolve())
         self._client = _create_anthropic_client(api_key, base_url)
@@ -1365,7 +1367,7 @@ class _ClaudeAPIModel:
             self._resolve_for_request = partial(resolve, request_client=self._client)
 
     def _set_model_info(self, model_id):
-        info = model_info_from_id(model_id)
+        info = model_info_from_id(model_id, extended_context=self._extended_context)
         self._model_id = model_id
         self._model_name = info["name"]
         self._context_window = info["context_window"]
