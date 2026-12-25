@@ -39,6 +39,7 @@ import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
+import { runKeepingEditMode } from './notebook-edit-mode';
 import { runSingleCell } from './run-cell';
 import { runCellWithKernel } from './run-cell-kernel';
 import { applyCellTypeAndSourceEdit } from './cell-edit';
@@ -60,6 +61,7 @@ import {
   INotebookTracker,
   Notebook,
   NotebookActions,
+  NotebookMode,
   NotebookPanel
 } from '@jupyterlab/notebook';
 import { CodeEditor } from '@jupyterlab/codeeditor';
@@ -2362,7 +2364,15 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
         if (!np) {
           return false;
         }
+        const notebook = np.content;
         const sessionContext = np.sessionContext;
+        // `setMode` is protected and missing from older releases, but it is
+        // the only way to change the mode without focusing the active cell.
+        const setMode = (
+          notebook as unknown as {
+            setMode?: (mode: NotebookMode, options: { focus: boolean }) => void;
+          }
+        ).setMode;
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
@@ -2384,45 +2394,89 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
             },
             startKernel: () => sessionContext.startKernel()
           },
-          () => np.content.widgets,
+          () => notebook.widgets,
           args.cellIndex,
           cell => cell.model.type === 'code',
-          async cellIndex => {
-            const targetCell = np.content.widgets[cellIndex];
-            const result = await runSingleCell<Notebook, Cell>(
-              np.content,
+          // Wrapped after any kernel start, so the user's state is read
+          // when the cell actually runs.
+          cellIndex => {
+            const targetCell = notebook.widgets[cellIndex];
+            return runKeepingEditMode(
+              notebook,
               cellIndex,
+              async keepingUserView => {
+                const result = await runSingleCell<Notebook, Cell>(
+                  notebook,
+                  cellIndex,
+                  {
+                    runCells: actions.runCells
+                      ? (nb, cells) =>
+                          actions.runCells!(nb, cells, sessionContext)
+                      : undefined,
+                    run: nb => NotebookActions.run(nb, sessionContext),
+                    isCodeCell: cell => cell.model.type === 'code',
+                    executionCount: cell =>
+                      cell.isDisposed || !(cell instanceof CodeCell)
+                        ? null
+                        : cell.model.executionCount,
+                    onExecutionScheduled: listener => {
+                      const slot = (
+                        _: unknown,
+                        args: { notebook: Notebook; cell: Cell }
+                      ) => listener(args.cell);
+                      NotebookActions.executionScheduled.connect(slot);
+                      return () =>
+                        NotebookActions.executionScheduled.disconnect(slot);
+                    }
+                  }
+                );
+                // runCells leaves the active cell alone, so JupyterLab
+                // scrolls back to the user's cell; bring the one the agent
+                // ran into view. scrollToItem only scrolls: scrollToCell
+                // would activate the cell and move focus into its editor,
+                // away from whatever the user is doing. While the user is
+                // editing, their view is kept instead.
+                if (
+                  !keepingUserView &&
+                  !np.isDisposed &&
+                  !targetCell.isDisposed
+                ) {
+                  void notebook.scrollToItem(cellIndex, 'smart');
+                }
+                return result;
+              },
               {
-                runCells: actions.runCells
-                  ? (notebook, cells) =>
-                      actions.runCells!(notebook, cells, sessionContext)
+                setMode: setMode
+                  ? (mode, focus) => setMode.call(notebook, mode, { focus })
                   : undefined,
-                run: notebook => NotebookActions.run(notebook, sessionContext),
-                isCodeCell: cell => cell.model.type === 'code',
-                executionCount: cell =>
-                  cell.isDisposed || !(cell instanceof CodeCell)
-                    ? null
-                    : cell.model.executionCount,
-                onExecutionScheduled: listener => {
-                  const slot = (
-                    _: unknown,
-                    args: { notebook: Notebook; cell: Cell }
-                  ) => listener(args.cell);
-                  NotebookActions.executionScheduled.connect(slot);
-                  return () =>
-                    NotebookActions.executionScheduled.disconnect(slot);
+                cellCount: () => notebook.widgets.length,
+                isMarkdownCell: index =>
+                  notebook.widgets[index]?.model.type === 'markdown',
+                editorHasFocus: () =>
+                  notebook.activeCell?.editorWidget?.node.contains(
+                    document.activeElement
+                  ) === true,
+                isCurrentWidget: () => app.shell.currentWidget === np,
+                scrollOffset: () => notebook.outerNode.scrollTop,
+                restoreView: async (offset, index) => {
+                  // `scrollTo` updates the windowed list's own offset at
+                  // once, which the `scrollToItem` after it measures from.
+                  notebook.scrollTo(offset);
+                  await notebook
+                    .scrollToItem(index, 'smart')
+                    .catch(() => undefined);
+                  // Let the run's handler, waiting on the same scroll, go
+                  // first.
+                  await new Promise(resolve => setTimeout(resolve, 0));
+                },
+                focusedElement: () => document.activeElement,
+                restoreFocus: element => {
+                  if (element instanceof HTMLElement && element.isConnected) {
+                    element.focus({ preventScroll: true });
+                  }
                 }
               }
             );
-            // runCells leaves the active cell alone, so JupyterLab scrolls
-            // back to the user's cell; bring the one the agent ran into view.
-            // scrollToItem only scrolls: scrollToCell would activate the cell
-            // and move focus into its editor, away from whatever the user is
-            // doing.
-            if (!np.isDisposed && !targetCell.isDisposed) {
-              void np.content.scrollToItem(cellIndex, 'smart');
-            }
-            return result;
           }
         );
       }
