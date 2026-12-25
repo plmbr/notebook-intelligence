@@ -33,7 +33,7 @@ import base64
 import logging
 from claude_agent_sdk import AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SdkMcpTool, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage, create_sdk_mcp_server, ClaudeAgentOptions, ClaudeSDKClient, tool
 
-from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
+from notebook_intelligence.util import RENAME_NOTEBOOK_SUCCESS, SAVE_NOTEBOOK_SUCCESS, ThreadSafeWebSocketConnector, _emit, get_jupyter_root_dir, import_litellm, is_cell_index_error, notebook_unavailable_error, resolve_claude_cli_path, safe_jupyter_path, terminate_process_tree
 from notebook_intelligence.inline_completion import (
     extract_inline_completion,
     inline_completion_system_prompt,
@@ -2426,7 +2426,7 @@ async def get_cell_type_and_source(args) -> str:
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    return tool_text_response(ui_cmd_response, is_error=is_cell_index_error(ui_cmd_response))
 
 
 @tool(
@@ -2472,6 +2472,8 @@ async def get_cell_output(args) -> str:
     ui_cmd_response = await response.run_ui_command('notebook-intelligence:get-cell-output', {"cellIndex": args['cell_index']})
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
+    if is_cell_index_error(ui_cmd_response):
+        return tool_text_response(ui_cmd_response, is_error=True)
     if ui_cmd_response == "":
         return tool_text_response(EMPTY_CELL_OUTPUT)
 
