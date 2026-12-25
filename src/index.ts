@@ -38,7 +38,8 @@ import {
   renamedNotebookPath
 } from './task-target-notebook';
 import { runCellWithKernel } from './run-cell-kernel';
-import { ISharedNotebook } from '@jupyter/ydoc';
+import { applyCellTypeAndSourceEdit } from './cell-edit';
+import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
 
 import { ISettingRegistry } from '@jupyterlab/settingregistry';
 
@@ -2242,19 +2243,26 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-
-        const cellIndex = args.cellIndex as number;
-        const cellType = args.cellType as 'code' | 'markdown';
-        const cell = model.getCell(cellIndex);
-
-        model.deleteCell(cellIndex);
-        model.insertCell(cellIndex, {
-          cell_type: cellType,
-          metadata: cell.metadata,
-          source: args.source as string
-        });
-
-        return true;
+        return applyCellTypeAndSourceEdit(
+          {
+            cells: model.cells,
+            transact: fn => model.transact(fn),
+            deleteCell: index => model.deleteCell(index),
+            insertCell: (index, cell) =>
+              model.insertCell(index, cell as SharedCell.Cell),
+            // JupyterLab refuses a type change here too.
+            isPendingInput: index => {
+              const cellWidget = np.content.widgets[index];
+              return (
+                cellWidget instanceof CodeCell &&
+                cellWidget.outputArea.pendingInput
+              );
+            }
+          },
+          args.cellIndex,
+          args.cellType,
+          args.source
+        );
       }
     });
 

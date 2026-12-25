@@ -41,6 +41,7 @@ from notebook_intelligence.inline_completion import (
     is_chatbook_inline_language,
 )
 from notebook_intelligence.ui_command_result import EMPTY_CELL_OUTPUT, NOTEBOOK_NOT_FOUND_ERROR
+from notebook_intelligence.util import describe_cell_edit_result
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
@@ -2496,7 +2497,7 @@ async def set_cell_type_and_source(args) -> str:
 
     Args:
         cell_index: Zero based cell index
-        cell_type: Cell type (code or markdown)
+        cell_type: Cell type (code, markdown or raw)
         source: Markdown or Python code source
     """
     response = get_current_response()
@@ -2504,7 +2505,8 @@ async def set_cell_type_and_source(args) -> str:
     if ui_cmd_response is False:
         return tool_text_response(NOTEBOOK_NOT_FOUND_ERROR, is_error=True)
 
-    return tool_text_response(ui_cmd_response)
+    text, is_error = describe_cell_edit_result(ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("delete-cell", "Deletes the cell at zero-based index.", {"cell_index": int})
 async def delete_cell(args) -> str:

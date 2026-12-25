@@ -762,6 +762,20 @@ RENAME_NOTEBOOK_SUCCESS = "Successfully renamed notebook"
 SAVE_NOTEBOOK_SUCCESS = "Saved the notebook"
 
 
+def describe_cell_edit_result(ui_cmd_response: Any) -> tuple[str, bool]:
+    """Map the set-cell-type-and-source answer to `(tool text, is_error)`.
+
+    The frontend answers with a sentence, starting `Error:` when it left the
+    cell unchanged, or with `"void"` when it found no notebook (#557).
+    """
+    if isinstance(ui_cmd_response, str) and ui_cmd_response not in ("", "void"):
+        return ui_cmd_response, ui_cmd_response.startswith("Error")
+    if ui_cmd_response is True:
+        # What a frontend from before #557 answers after a successful edit.
+        return "Updated the cell.", False
+    return notebook_unavailable_error("edit the cell", ui_cmd_response), True
+
+
 def notebook_unavailable_error(action: str, ui_cmd_response: Any) -> str:
     """Tool text for a notebook UI command that did not confirm its edit.
 
