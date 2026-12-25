@@ -3,6 +3,13 @@
 // The agent's `set-cell-type-and-source` edit, written against a minimal
 // model interface so it can be tested without JupyterLab.
 
+import {
+  isCellDeletable,
+  isCellEditable,
+  readOnlyCellError,
+  undeletableTypeChangeError
+} from './cell-protection';
+
 export interface ICellJSON {
   id?: string;
   cell_type: string;
@@ -64,6 +71,10 @@ export function buildReplacementCell(
  * change replaces the cell but keeps its id and metadata, and drops
  * outputs as JupyterLab's own change does. A change to code, which would
  * drop attachments that cannot be regenerated, is refused.
+ *
+ * A cell with `"editable": false` is never changed. A same-type edit of a
+ * `"deletable": false` cell is allowed, as nbgrader answer cells need, but
+ * a type change, which replaces the cell, is refused (#566).
  */
 export function applyCellTypeAndSourceEdit(
   model: IEditableNotebookModel,
@@ -89,6 +100,10 @@ export function applyCellTypeAndSourceEdit(
 
   const cell = model.cells[cellIndex];
   const raw = cell.toJSON();
+  // The same locks JupyterLab honors (#566).
+  if (!isCellEditable(raw.metadata)) {
+    return readOnlyCellError(cellIndex);
+  }
   if (raw.cell_type === cellType) {
     cell.setSource(source);
     if (cellType === 'code' && raw.outputs && raw.outputs.length > 0) {
@@ -97,6 +112,9 @@ export function applyCellTypeAndSourceEdit(
     return `Updated the source of cell ${cellIndex}.`;
   }
 
+  if (!isCellDeletable(raw.metadata)) {
+    return undeletableTypeChangeError(cellIndex);
+  }
   if (
     cellType === 'code' &&
     raw.attachments &&

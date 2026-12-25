@@ -33,6 +33,7 @@ import {
 
 import { CodeCell } from '@jupyterlab/cells';
 import { resolveCellIndex } from './cell-index';
+import { resolveUnlockedCell } from './cell-protection';
 import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
@@ -2337,9 +2338,11 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           return false;
         }
         const model = np.model.sharedModel;
-        const cellIndex = resolveCellIndex(args.cellIndex, model.cells.length, {
-          outcome: 'No cell was deleted.'
-        });
+        const cellIndex = resolveUnlockedCell(
+          model.cells,
+          args.cellIndex,
+          'delete'
+        );
         if (typeof cellIndex === 'string') {
           return cellIndex;
         }
