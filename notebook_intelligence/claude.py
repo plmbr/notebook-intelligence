@@ -28,6 +28,7 @@ from notebook_intelligence.base_chat_participant import BaseChatParticipant
 from notebook_intelligence.claude_sessions import CONTROL_SLASH_COMMANDS
 from notebook_intelligence.claude_extension_mcp import EXTENSION_MCP_SERVER_NAME, ExtensionToolTurn, build_extension_mcp_tools
 from notebook_intelligence.feature_flags import is_external_ui_tools_active
+from notebook_intelligence.run_cell_result import describe_run_cell_result, normalize_cell_index
 from notebook_intelligence._version import __version__ as NBI_VERSION
 import base64
 import logging
@@ -2546,13 +2547,15 @@ async def run_cell(args) -> str:
     Args:
         cell_index: Zero based cell index
     """
+    cell_index = normalize_cell_index(args.get('cell_index'))
+    if isinstance(cell_index, str):
+        return tool_text_response(cell_index, is_error=True)
     response = get_current_response()
 
-    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": args['cell_index'] if args['cell_index'] is not None else 0})
-    if isinstance(ui_cmd_response, str) and ui_cmd_response.startswith("Error"):
-        return tool_text_response(ui_cmd_response, is_error=True)
+    ui_cmd_response = await response.run_ui_command('notebook-intelligence:run-cell-at-index', {"cellIndex": cell_index})
 
-    return tool_text_response(f"Ran the cell at index: {args['cell_index'] if args['cell_index'] is not None else 0}")
+    text, is_error = describe_run_cell_result(cell_index, ui_cmd_response)
+    return tool_text_response(text, is_error=is_error)
 
 @tool("save-notebook", "Saves the changes in the notebook this request is working on to disk.", {})
 async def save_notebook(args) -> str:

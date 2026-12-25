@@ -31,6 +31,7 @@ import {
   WidgetType
 } from '@codemirror/view';
 
+import type { Cell } from '@jupyterlab/cells';
 import { CodeCell } from '@jupyterlab/cells';
 import { resolveCellIndex } from './cell-index';
 import { resolveUnlockedCell } from './cell-protection';
@@ -38,6 +39,7 @@ import {
   RENAME_NOTEBOOK_SUCCESS,
   renamedNotebookPath
 } from './task-target-notebook';
+import { runSingleCell } from './run-cell';
 import { runCellWithKernel } from './run-cell-kernel';
 import { applyCellTypeAndSourceEdit } from './cell-edit';
 import { ISharedNotebook, SharedCell } from '@jupyter/ydoc';
@@ -56,6 +58,7 @@ import {
 
 import {
   INotebookTracker,
+  Notebook,
   NotebookActions,
   NotebookPanel
 } from '@jupyterlab/notebook';
@@ -2363,10 +2366,12 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
 
         // Drive the cell run via NotebookActions directly rather than the
         // app-level `notebook:run-cell` command. The command operates on the
-        // currently-focused notebook; calling NotebookActions.run with our
+        // currently-focused notebook; calling NotebookActions with our
         // resolved target avoids stealing focus from whichever tab the user
         // is on while the agent is running.
-        const result = await runCellWithKernel(
+        const actions = NotebookActions as Partial<typeof NotebookActions> &
+          Pick<typeof NotebookActions, 'run'>;
+        return runCellWithKernel(
           {
             get hasNoKernel() {
               return sessionContext.hasNoKernel;
@@ -2382,14 +2387,44 @@ const plugin: JupyterFrontEndPlugin<INotebookIntelligence> = {
           () => np.content.widgets,
           args.cellIndex,
           cell => cell.model.type === 'code',
-          index => {
-            np.content.activeCellIndex = index;
-            return NotebookActions.run(np.content, sessionContext);
+          async cellIndex => {
+            const targetCell = np.content.widgets[cellIndex];
+            const result = await runSingleCell<Notebook, Cell>(
+              np.content,
+              cellIndex,
+              {
+                runCells: actions.runCells
+                  ? (notebook, cells) =>
+                      actions.runCells!(notebook, cells, sessionContext)
+                  : undefined,
+                run: notebook => NotebookActions.run(notebook, sessionContext),
+                isCodeCell: cell => cell.model.type === 'code',
+                executionCount: cell =>
+                  cell.isDisposed || !(cell instanceof CodeCell)
+                    ? null
+                    : cell.model.executionCount,
+                onExecutionScheduled: listener => {
+                  const slot = (
+                    _: unknown,
+                    args: { notebook: Notebook; cell: Cell }
+                  ) => listener(args.cell);
+                  NotebookActions.executionScheduled.connect(slot);
+                  return () =>
+                    NotebookActions.executionScheduled.disconnect(slot);
+                }
+              }
+            );
+            // runCells leaves the active cell alone, so JupyterLab scrolls
+            // back to the user's cell; bring the one the agent ran into view.
+            // scrollToItem only scrolls: scrollToCell would activate the cell
+            // and move focus into its editor, away from whatever the user is
+            // doing.
+            if (!np.isDisposed && !targetCell.isDisposed) {
+              void np.content.scrollToItem(cellIndex, 'smart');
+            }
+            return result;
           }
         );
-        if (typeof result === 'string') {
-          return result;
-        }
       }
     });
 
