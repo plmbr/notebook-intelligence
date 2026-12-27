@@ -318,6 +318,13 @@ class NBIConfig:
         active_rules[filename] = active
         self.set('active_rules', active_rules)
 
+    @property
+    def claude_mem(self):
+        """Opt-in Claude-Mem (:37777) config from user/env config.json and CLAUDE_MEM_* env."""
+        from notebook_intelligence.claude_mem import ClaudeMemConfig
+
+        return ClaudeMemConfig.from_nbi_config(self)
+
 
 def _atomic_write_json(target: str, payload: dict, *, mode: Optional[int] = None) -> None:
     """Crash-safe replacement for ``open(target, 'w') + json.dump``.
