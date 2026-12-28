@@ -3,7 +3,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ReactWidget } from '@jupyterlab/apputils';
 import { ISignal, Signal } from '@lumino/signaling';
-import { VscTriangleDown, VscTriangleRight, VscWarning } from '../icons';
+import {
+  VscEye,
+  VscEyeClosed,
+  VscTriangleDown,
+  VscTriangleRight,
+  VscWarning
+} from '../icons';
 import * as path from 'path';
 
 import copySvgstr from '../../style/icons/copy.svg';
@@ -1678,6 +1684,64 @@ function SettingsPanelComponentChatbook() {
   );
 }
 
+export function ClaudeApiKeyField(props: {
+  value: string;
+  locked: boolean;
+  onChange: (value: string) => void;
+}): JSX.Element {
+  const trans = useTrans();
+  const { value, locked, onChange } = props;
+  const inputId = React.useId();
+  const [visible, setVisible] = useState(false);
+  const toggleLabel = visible
+    ? trans.__('Hide API key')
+    : trans.__('Show API key');
+
+  return (
+    <div className="form-field-row">
+      <div className="form-field-description">
+        <label htmlFor={inputId}>
+          {optionalLabel(trans, trans.__('API Key'))}
+        </label>
+      </div>
+      <div className="model-config-section-row">
+        <input
+          id={inputId}
+          name="claude-api-key-input"
+          type={visible && !locked ? 'text' : 'password'}
+          autoComplete="off"
+          placeholder={
+            locked
+              ? lockedByEnvironmentTip(trans, 'ANTHROPIC_API_KEY')
+              : trans.__('API Key')
+          }
+          className="jp-mod-styled"
+          spellCheck={false}
+          value={locked ? '' : value}
+          disabled={locked}
+          title={lockedTip(trans, locked)}
+          onChange={event => onChange(event.target.value)}
+        />
+        {!locked && (
+          <button
+            type="button"
+            className="nbi-icon-button"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onClick={() => setVisible(current => !current)}
+          >
+            {visible ? (
+              <VscEyeClosed aria-hidden="true" />
+            ) : (
+              <VscEye aria-hidden="true" />
+            )}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SettingsPanelComponentClaude(props: any) {
   const trans = useTrans();
   const nbiConfig = NBIAPI.config;
@@ -2237,25 +2301,11 @@ function SettingsPanelComponentClaude(props: any) {
           <div className="model-config-section-body">
             <div className="model-config-section-row">
               <div className="model-config-section-column">
-                <div className="form-field-row">
-                  <div className="form-field-description">
-                    {optionalLabel(trans, trans.__('API Key'))}
-                  </div>
-                  <input
-                    name="chat-model-id-input"
-                    placeholder={
-                      settingLocks.claude_api_key.locked
-                        ? lockedByEnvironmentTip(trans, 'ANTHROPIC_API_KEY')
-                        : trans.__('API Key')
-                    }
-                    className="jp-mod-styled"
-                    spellCheck={false}
-                    value={settingLocks.claude_api_key.locked ? '' : apiKey}
-                    disabled={settingLocks.claude_api_key.locked}
-                    title={lockedTip(trans, settingLocks.claude_api_key.locked)}
-                    onChange={event => setApiKey(event.target.value)}
-                  />
-                </div>
+                <ClaudeApiKeyField
+                  value={apiKey}
+                  locked={settingLocks.claude_api_key.locked}
+                  onChange={setApiKey}
+                />
                 <div className="form-field-row">
                   <div className="form-field-description">
                     {optionalLabel(trans, trans.__('Base URL'))}

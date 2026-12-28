@@ -1490,6 +1490,10 @@ msgstr ""
 msgid "Headers (Name: value, one per line)"
 msgstr ""
 
+#: src/components/settings-panel.tsx
+msgid "Hide API key"
+msgstr ""
+
 #: src/components/tool-call-card.tsx
 msgid "Hide diff"
 msgstr ""
@@ -2494,6 +2498,10 @@ msgstr ""
 
 #: notebook_intelligence/acp_agent.py
 msgid "Shell"
+msgstr ""
+
+#: src/components/settings-panel.tsx
+msgid "Show API key"
 msgstr ""
 
 #: src/components/settings-panel.tsx
