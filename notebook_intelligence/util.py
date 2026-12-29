@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.fernet import Fernet
 import asyncio
 from tornado import ioloop
+from notebook_intelligence.credential_mask import custom_header_secret_values
 
 try:
     import psutil
@@ -595,6 +596,9 @@ _SECRET_ENV_NAME_PATTERNS: tuple[str, ...] = (
     "ACCESS_KEY",  # catches AWS_ACCESS_KEY_ID without the broad bare "KEY"
 )
 _SECRET_VALUE_MIN_LEN = 8
+# Values the caller marked as credentials (a CLI argument) can be shorter than
+# the floor for values picked out by name alone.
+_EXPLICIT_SECRET_MIN_LEN = 4
 
 
 def _replace_values(text: str, values, *, min_len: int = _SECRET_VALUE_MIN_LEN) -> str:
@@ -691,6 +695,15 @@ def redact_env_secrets(text: str) -> str:
         if value and _looks_like_secret_env_name(name)
     ]
     out = _replace_values(text, sensitive_values)
+    # ANTHROPIC_CUSTOM_HEADERS carries gateway credentials under header names
+    # that the env-name patterns do not match (``x-api-key: ...``). The usual
+    # floor applies: this text is shell output as well as error text, and a
+    # short value would also cut the words that contain it. The longest goes
+    # first so a short value cannot cut a long one in two.
+    header_values = custom_header_secret_values(
+        os.environ.get("ANTHROPIC_CUSTOM_HEADERS")
+    )
+    out = _replace_values(out, sorted(set(header_values), key=len, reverse=True))
     # Pass 2: redact known-prefix forms. Catches base64/derived shapes
     # plus tokens an upstream tool might emit that aren't in this
     # process's env (e.g. a token argued via CLI flag, not env).
