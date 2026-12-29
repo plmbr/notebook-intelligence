@@ -14,6 +14,7 @@ from notebook_intelligence.claude_mcp_manager import ClaudeMCPServer
 from notebook_intelligence.credential_mask import (
     SECRET_MASK,
     UnresolvedMaskError,
+    _destination_env_value,
     _is_secret_name,
     has_masked_mcp_values,
     mask_mcp_config,
@@ -535,6 +536,56 @@ class TestMcpEditorMask:
         env = restored["mcpServers"]["db"]["env"]
         assert env["DATABASE_URL"] == "postgres://app:pw-new@db.example/main"
         assert env["GITHUB_TOKEN"] == "ghp-db-secret-1"
+
+    def test_multi_host_connection_urls_normalize_without_raising(self):
+        same = "mongodb://u:p@h1:27017,h2:27017/db"
+        rotated = "mongodb://u:p2@h1:27017,h2:27017/db"
+        moved = "mongodb://u:p@h1:27017,h3:27017/db"
+        assert _destination_env_value(same) == _destination_env_value(rotated)
+        assert _destination_env_value(same) != _destination_env_value(moved)
+
+    def test_changing_a_multi_host_uri_with_a_kept_mask_refuses_cleanly(self):
+        uri = "mongodb://u:p@h1:27017,h2:27017/db"
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {
+                        "MONGO_URI": uri,
+                        "API_TOKEN": "tok-secret-1",
+                    },
+                }
+            }
+        }
+        posted = mask_mcp_config(config)
+        posted["mcpServers"]["db"]["env"]["MONGO_URI"] = (
+            "mongodb://u:p@h1:27017,h3:27017/db"
+        )
+        with pytest.raises(UnresolvedMaskError) as caught:
+            restore_masked_mcp_config(posted, config)
+        assert "db" in caught.value.moved
+
+    def test_a_multi_host_uri_password_rotation_keeps_another_masked_token(self):
+        uri = "mongodb://u:p@h1:27017,h2:27017/db"
+        config = {
+            "mcpServers": {
+                "db": {
+                    "command": "uvx",
+                    "env": {
+                        "MONGO_URI": uri,
+                        "API_TOKEN": "tok-secret-1",
+                    },
+                }
+            }
+        }
+        posted = mask_mcp_config(config)
+        posted["mcpServers"]["db"]["env"]["MONGO_URI"] = (
+            f"{SECRET_MASK}mongodb://u:p2@h1:27017,h2:27017/db"
+        )
+        restored = restore_masked_mcp_config(posted, config)
+        env = restored["mcpServers"]["db"]["env"]
+        assert env["MONGO_URI"] == "mongodb://u:p2@h1:27017,h2:27017/db"
+        assert env["API_TOKEN"] == "tok-secret-1"
 
     def test_a_jwt_like_password_is_not_treated_as_an_address(self):
         stored = copy.deepcopy(MCP)

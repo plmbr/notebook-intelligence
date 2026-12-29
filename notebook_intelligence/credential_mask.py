@@ -571,18 +571,32 @@ def _env_entry_counts_for_destination(key: Any, value: Any) -> bool:
     return _env_key_carries_routing(key) and _host_token(value)
 
 
+def _url_netloc_hosts(netloc: str) -> str:
+    """The host segment of a URL netloc, without userinfo."""
+    if "@" in netloc:
+        return netloc.rpartition("@")[2]
+    return netloc
+
+
 def _destination_env_value(value: Any) -> Any:
     """Normalize URL-with-password values so a password rotation on the same
     host does not look like a destination move."""
     if not isinstance(value, str) or not _URL_WITH_PASSWORD.match(value):
         return value
     parsed = urlparse(value)
-    host = parsed.hostname or ""
-    if parsed.port is not None:
-        netloc = f"{host}:{parsed.port}"
+    hosts = _url_netloc_hosts(parsed.netloc or "")
+    # Replica-set URIs (``h1:27017,h2:27017``) make ``urlparse().port`` raise.
+    if "," in hosts:
+        dest_netloc = hosts
     else:
-        netloc = host
-    return f"{parsed.scheme}://{netloc}{parsed.path or ''}"
+        try:
+            port = parsed.port
+        except ValueError:
+            dest_netloc = hosts
+        else:
+            host = parsed.hostname or hosts
+            dest_netloc = f"{host}:{port}" if port is not None else host
+    return f"{parsed.scheme}://{dest_netloc}{parsed.path or ''}"
 
 
 def _env_for_destination(
