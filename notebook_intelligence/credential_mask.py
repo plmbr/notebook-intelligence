@@ -860,8 +860,13 @@ def collect_stored_secrets(
     configs: Iterable[Any],
     mcp: Any,
     secret_ids_for_model: Optional[Callable[[str, dict], Iterable[str]]] = None,
-) -> list:
+) -> tuple[list[str], list[str]]:
     """Every credential value NBI keeps in its config, for output redaction.
+
+    Returns ``(explicit, named)``. ``explicit`` values use the short floor (an
+    ``api_key``, an auth-scheme token, a URL password). ``named`` values are
+    collected only because the key looks like a credential name and use the
+    usual length floor so ``4096`` or ``true`` do not blank shell output.
 
     ``configs`` are config.json layers. ``mcp`` is an mcp.json document, or a
     list of them: pass the layers separately, since merging them drops the
@@ -871,15 +876,40 @@ def collect_stored_secrets(
     flags ``secret`` (other than ``api_key``) need ``secret_ids_for_model``:
     ``(model_type, entry) -> ids``.
     """
-    found = []
+    explicit: list[str] = []
+    named: list[str] = []
 
-    def add(value: Any) -> None:
-        if isinstance(value, str) and value and value != SECRET_MASK:
-            parts = credential_parts(value)
-            parts.extend(url_passwords(value))
-            # `Bearer not-needed` is as much a placeholder as `not-needed`.
-            if not any(is_placeholder_api_key(part) for part in parts):
-                found.extend(parts)
+    def absorb_explicit(value: Any) -> None:
+        if not isinstance(value, str) or not value or value == SECRET_MASK:
+            return
+        parts = credential_parts(value)
+        passwords = url_passwords(value)
+        if any(is_placeholder_api_key(part) for part in (*parts, *passwords)):
+            return
+        explicit.extend(parts)
+        explicit.extend(passwords)
+
+    def absorb_mcp_entry(key: Any, value: Any) -> None:
+        if not _mcp_env_entry_is_secret(key, value) or not isinstance(value, str):
+            return
+        if value == SECRET_MASK:
+            return
+        if _has_authorization_scheme(value):
+            for part in credential_parts(value)[1:]:
+                if part and not is_placeholder_api_key(part):
+                    explicit.append(part)
+        for password in url_passwords(value):
+            if password and not is_placeholder_api_key(password):
+                explicit.append(password)
+        if _URL_WITH_PASSWORD.match(value) and not is_placeholder_api_key(value):
+            explicit.append(value)
+        if (
+            _is_secret_name(key)
+            and not _has_authorization_scheme(value)
+            and not url_passwords(value)
+            and not is_placeholder_api_key(value)
+        ):
+            named.append(value)
 
     for config in configs:
         if not isinstance(config, dict):
@@ -887,7 +917,7 @@ def collect_stored_secrets(
         for key in ("claude_settings", "acp_settings"):
             settings = config.get(key)
             if isinstance(settings, dict):
-                add(settings.get("api_key"))
+                absorb_explicit(settings.get("api_key"))
         for config_key, model_type in _MODEL_CONFIG_KEYS:
             model = config.get(config_key)
             if not isinstance(model, dict):
@@ -900,8 +930,9 @@ def collect_stored_secrets(
             properties = model.get("properties")
             for prop in properties if isinstance(properties, list) else []:
                 if isinstance(prop, dict) and _is_secret_property(prop, secret_ids):
-                    add(prop.get("value"))
-    for document in mcp if isinstance(mcp, (list, tuple)) else [mcp]:
+                    absorb_explicit(prop.get("value"))
+    documents = mcp if isinstance(mcp, (list, tuple)) else [mcp]
+    for document in documents:
         for server in _mcp_servers(document).values():
             if not isinstance(server, dict):
                 continue
@@ -909,6 +940,17 @@ def collect_stored_secrets(
                 values = server.get(field)
                 if isinstance(values, dict):
                     for key, value in values.items():
-                        if _mcp_env_entry_is_secret(key, value):
-                            add(value)
-    return found
+                        absorb_mcp_entry(key, value)
+            url_password_sources = [
+                value
+                for value in (
+                    server.get("url"),
+                    server.get("command"),
+                    *((server.get("args") or []) if isinstance(server.get("args"), list) else []),
+                )
+                if isinstance(value, str)
+            ]
+            for password in url_passwords(*url_password_sources):
+                if password and not is_placeholder_api_key(password):
+                    explicit.append(password)
+    return explicit, named

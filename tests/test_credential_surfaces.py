@@ -31,6 +31,12 @@ from notebook_intelligence.util import (
     set_stored_secret_provider,
 )
 
+
+def _all_stored_secrets(*args, **kwargs) -> list:
+    explicit, named = collect_stored_secrets(*args, **kwargs)
+    return explicit + named
+
+
 MCP = {
     "mcpServers": {
         "remote": {
@@ -859,7 +865,7 @@ class TestStoredSecretRedaction:
         set_stored_secret_provider(None)
 
     def test_collects_keys_headers_and_secret_env_values(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [
                 {
                     "claude_settings": {"api_key": "sk-claude-1234"},
@@ -878,7 +884,6 @@ class TestStoredSecretRedaction:
             "sk-claude-1234",
             "acp-key-12345",
             "proxy-key-98765",
-            "Bearer tok-abcdef123456",
             "tok-abcdef123456",
             "ghp-local-secret-1",
         } <= set(values)
@@ -889,7 +894,7 @@ class TestStoredSecretRedaction:
         "placeholder", ["not-needed", "lm-studio", "Dummy-API-Key", "sk_no_key_required", "ollama"]
     )
     def test_placeholder_keys_are_not_collected(self, placeholder):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [
                 {
                     "claude_settings": {"api_key": placeholder},
@@ -912,7 +917,7 @@ class TestStoredSecretRedaction:
         assert redact_env_secrets(text) == text
 
     def test_a_real_key_next_to_a_placeholder_is_still_collected(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [
                 {
                     "claude_settings": {"api_key": "not-needed"},
@@ -944,7 +949,8 @@ class TestStoredSecretRedaction:
             user_mcp={"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}},
         )
         manager.get_model_properties = lambda *args: []
-        values = manager.stored_secret_values_for_redaction()
+        explicit, named = manager.stored_secret_values_for_redaction()
+        values = explicit + named
         assert {"admin-token-12345", "user-token-67890"} <= set(values)
 
     def test_the_manager_scrubs_provider_secret_properties(self):
@@ -1258,7 +1264,7 @@ class TestClaudeStreamErrorScrubbing:
         # administrator's tokens.
         env_mcp = {"mcpServers": {"shared": {"env": {"ADMIN_TOKEN": "admin-token-12345"}}}}
         user_mcp = {"mcpServers": {"mine": {"env": {"MY_TOKEN": "user-token-67890"}}}}
-        values = collect_stored_secrets([], [env_mcp, user_mcp])
+        values = _all_stored_secrets([], [env_mcp, user_mcp])
         assert {"admin-token-12345", "user-token-67890"} <= set(values)
 
 
@@ -1377,13 +1383,13 @@ class TestReviewFixes:
         set_stored_secret_provider(None)
 
     def test_bearer_placeholder_is_not_collected(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [], {"mcpServers": {"s": {"headers": {"Authorization": "Bearer not-needed"}}}}
         )
         assert values == []
 
     def test_embedding_model_keys_are_collected(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [
                 {
                     "embedding_model": {
@@ -1396,7 +1402,7 @@ class TestReviewFixes:
         assert "embed-secret-key-1" in values
 
     def test_mcp_env_url_passwords_are_collected(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [],
             {
                 "mcpServers": {
@@ -1411,8 +1417,25 @@ class TestReviewFixes:
         assert "postgres://user:db-pass-secret@localhost/db" in values
         assert "db-pass-secret" in values
 
+    def test_mcp_args_url_passwords_are_collected(self):
+        values = _all_stored_secrets(
+            [],
+            {
+                "mcpServers": {
+                    "pg": {
+                        "command": "npx",
+                        "args": [
+                            "server",
+                            "--dsn=postgres://u:pg-arg-secret@db.example/main",
+                        ],
+                    }
+                }
+            },
+        )
+        assert "pg-arg-secret" in values
+
     def test_mcp_bearer_values_are_collected_under_neutral_names(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [],
             {
                 "mcpServers": {
@@ -1420,13 +1443,10 @@ class TestReviewFixes:
                 }
             },
         )
-        assert {
-            "Bearer tok-under-neutral-name",
-            "tok-under-neutral-name",
-        } <= set(values)
+        assert "tok-under-neutral-name" in values
 
     def test_provider_secret_property_ids_are_collected(self):
-        values = collect_stored_secrets(
+        values = _all_stored_secrets(
             [
                 {
                     "chat_model": {
@@ -1438,6 +1458,60 @@ class TestReviewFixes:
             secret_ids_for_model=lambda _type, _model: frozenset({"access_token"}),
         )
         assert values == ["oauth-access-999"]
+
+    def test_short_name_matched_values_do_not_over_redact_shell_output(self):
+        mcp = {
+            "mcpServers": {
+                "s": {
+                    "env": {
+                        "MAX_TOKENS": "4096",
+                        "AUTH_ENABLED": "true",
+                        "DB_PASSWORD": "test",
+                    }
+                }
+            }
+        }
+        set_stored_secret_provider(lambda: collect_stored_secrets([], mcp))
+        text = "ok: true, ctx 4096, ran pytest"
+        assert redact_env_secrets(text) == text
+
+    def test_longer_stored_secrets_are_redacted_before_shorter_ones(self):
+        set_stored_secret_provider(
+            lambda: (["zzzztestzzzzlongsecret", "test"], [])
+        )
+        assert "longsecret" not in redact_env_secrets("zzzztestzzzzlongsecret")
+
+    def test_a_broken_model_lookup_still_redacts_other_stored_keys(self):
+        from notebook_intelligence.ai_service_manager import AIServiceManager
+
+        manager = AIServiceManager.__new__(AIServiceManager)
+        manager._nbi_config = SimpleNamespace(
+            user_config={
+                "claude_settings": {"api_key": "sk-claude-still-secret"},
+                "chat_model": {
+                    "provider": "broken",
+                    "model": "m",
+                    "properties": [
+                        {"id": "access_token", "value": "extension-only-secret"}
+                    ],
+                },
+            },
+            env_config={},
+            env_mcp={},
+            user_mcp={},
+        )
+
+        def broken_properties(*_args):
+            raise RuntimeError("broken provider")
+
+        manager.get_model_properties = broken_properties
+        set_stored_secret_provider(manager.stored_secret_values_for_redaction)
+        assert "sk-claude-still-secret" not in redact_env_secrets(
+            "leak sk-claude-still-secret"
+        )
+        assert "extension-only-secret" in redact_env_secrets(
+            "leak extension-only-secret"
+        )
 
     def test_a_save_during_collection_is_not_cached(self):
         calls = []

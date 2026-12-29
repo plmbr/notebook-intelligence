@@ -785,11 +785,20 @@ def invalidate_stored_secret_cache() -> None:
     _stored_secret_cache = None
 
 
-def _stored_secret_values() -> list:
+def _normalize_stored_secret_result(result) -> tuple[list[str], list[str]]:
+    if isinstance(result, tuple) and len(result) == 2:
+        explicit, named = result
+        return [v for v in explicit if isinstance(v, str)], [v for v in named if isinstance(v, str)]
+    if isinstance(result, list):
+        return [v for v in result if isinstance(v, str)], []
+    return [], []
+
+
+def _stored_secret_values() -> tuple[list[str], list[str]]:
     global _stored_secret_cache
     provider = _stored_secret_provider
     if provider is None:
-        return []
+        return [], []
     cached = _stored_secret_cache
     now = time.monotonic()
     # Keyed on the provider object too, so swapping it, even by patching the
@@ -798,12 +807,12 @@ def _stored_secret_values() -> list:
         return cached[2]
     generation = _stored_secret_generation
     try:
-        values = [v for v in provider() if isinstance(v, str)]
+        values = _normalize_stored_secret_result(provider())
     except Exception:
         # Redaction is defense in depth; a broken provider must not turn a
         # shell tool result into an error. Not cached, so it is retried.
         log.debug("Stored-secret provider failed", exc_info=True)
-        return []
+        return [], []
     # A load or save that ran while the provider was walking the config bumped
     # the generation; what was collected may predate it, so use it once and
     # let the next call collect again.
@@ -857,10 +866,21 @@ def redact_env_secrets(text: str) -> str:
     ]
     out = _replace_values(text, sensitive_values)
     # Credentials NBI itself stores (API keys, MCP headers) rarely carry a
-    # known prefix, so a `cat config.json` would otherwise show them. Same
-    # shorter floor as explicit CLI credential args in ``_scrub_error_text``.
-    stored_values = _stored_secret_values()
-    out = _replace_values(out, stored_values, min_len=_EXPLICIT_SECRET_MIN_LEN)
+    # known prefix, so a `cat config.json` would otherwise show them. Name-only
+    # MCP entries keep the usual floor; explicit credentials use the shorter
+    # one. Longest values go first so a short one cannot leave part of a long
+    # secret visible.
+    stored_explicit, stored_named = _stored_secret_values()
+    out = _replace_values(
+        out,
+        sorted(set(stored_named), key=len, reverse=True),
+        min_len=_SECRET_VALUE_MIN_LEN,
+    )
+    out = _replace_values(
+        out,
+        sorted(set(stored_explicit), key=len, reverse=True),
+        min_len=_EXPLICIT_SECRET_MIN_LEN,
+    )
     # ANTHROPIC_CUSTOM_HEADERS carries gateway credentials under header names
     # that the env-name patterns do not match (``x-api-key: ...``). The usual
     # floor applies: this text is shell output as well as error text, and a

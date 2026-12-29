@@ -24,7 +24,11 @@ from notebook_intelligence.mcp_manager import MCPManager
 from notebook_intelligence.rule_manager import RuleManager
 from notebook_intelligence.skill_manager import SkillManager
 from notebook_intelligence.skill_reconciler import SkillReconciler
-from notebook_intelligence.credential_mask import collect_stored_secrets, secret_property_ids
+from notebook_intelligence.credential_mask import (
+    ALWAYS_SECRET_PROPERTY_IDS,
+    collect_stored_secrets,
+    secret_property_ids,
+)
 from notebook_intelligence.util import ThreadSafeWebSocketConnector, get_jupyter_root_dir
 
 log = logging.getLogger(__name__)
@@ -661,7 +665,7 @@ class AIServiceManager(Host):
                 return list(model.properties)
         return []
 
-    def stored_secret_values_for_redaction(self) -> list:
+    def stored_secret_values_for_redaction(self) -> tuple[list[str], list[str]]:
         """Credential values in config.json and mcp.json for shell-output scrubbing.
 
         Stored model entries hold only property ids and values, so provider
@@ -671,13 +675,21 @@ class AIServiceManager(Host):
         """
 
         def secret_ids(model_type: str, model_config: dict) -> frozenset:
-            return secret_property_ids(
-                self.get_model_properties(
-                    model_type,
-                    model_config.get("provider", ""),
-                    model_config.get("model", ""),
+            try:
+                return secret_property_ids(
+                    self.get_model_properties(
+                        model_type,
+                        model_config.get("provider", ""),
+                        model_config.get("model", ""),
+                    )
                 )
-            )
+            except Exception:
+                log.debug(
+                    "Stored-secret lookup failed for %s model",
+                    model_type,
+                    exc_info=True,
+                )
+                return ALWAYS_SECRET_PROPERTY_IDS
 
         nbi = self.nbi_config
         return collect_stored_secrets(
