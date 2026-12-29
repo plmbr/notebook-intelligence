@@ -292,8 +292,14 @@ class ClaudeMCPManager:
         # text, which the handlers forward to the browser, is scrubbed of them.
         # The URL and the arguments carry no names, but a password inside a URL
         # (``https://user:pw@host``, ``--dsn=postgres://u:pw@db``) is one anywhere.
+        env_strings = [
+            v for v in (env or {}).values() if isinstance(v, str)
+        ]
+        header_strings = [
+            v for v in (headers or {}).values() if isinstance(v, str)
+        ]
         secret_args = mcp_secret_values(env, headers) + url_passwords(
-            command_or_url, *(args or [])
+            command_or_url, *(args or []), *env_strings, *header_strings
         )
         async with self._write_lock:
             await self._run_cli(tail, secret_args=secret_args)

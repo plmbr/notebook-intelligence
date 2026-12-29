@@ -932,6 +932,45 @@ class TestCliErrorScrubbing:
         assert "url-pw-1234" not in message
         assert "mcp.example" in message
 
+    def test_a_custom_auth_scheme_token_is_scrubbed(self, tmp_path, monkeypatch):
+        manager = self._manager(
+            tmp_path, monkeypatch, b"invalid token falkey-abcdef123"
+        )
+        with pytest.raises(ValueError) as caught:
+            self._add(
+                manager, headers={"Authorization": "Key falkey-abcdef123"}
+            )
+        assert "falkey-abcdef123" not in str(caught.value)
+
+    def test_a_password_with_at_in_the_url_is_scrubbed(
+        self, tmp_path, monkeypatch
+    ):
+        password = "P@ssw0rd!x"
+        manager = self._manager(tmp_path, monkeypatch, f"bad {password}".encode())
+        with pytest.raises(ValueError) as caught:
+            asyncio.run(
+                manager.add_server(
+                    name="srv",
+                    scope="user",
+                    transport="http",
+                    command_or_url=f"https://bob:{password}@mcp.example",
+                )
+            )
+        assert password not in str(caught.value)
+
+    def test_a_password_in_an_env_url_is_scrubbed(self, tmp_path, monkeypatch):
+        manager = self._manager(
+            tmp_path, monkeypatch, b"connect failed: secretpw"
+        )
+        with pytest.raises(ValueError) as caught:
+            self._add(
+                manager,
+                env={
+                    "JDBC_URL": "jdbc:postgresql://u:secretpw@db.example/main",
+                },
+            )
+        assert "secretpw" not in str(caught.value)
+
     def test_values_that_are_not_credentials_stay_readable(
         self, tmp_path, monkeypatch
     ):
@@ -1136,6 +1175,10 @@ class TestCustomHeadersScrubbing:
 
         assert credential_parts("correct horse") == ["correct horse"]
         assert credential_parts("Bearer abc123") == ["Bearer abc123", "abc123"]
+        assert credential_parts("Key falkey-abcdef123") == [
+            "Key falkey-abcdef123",
+            "falkey-abcdef123",
+        ]
 
     def test_an_unset_or_malformed_setting_changes_nothing(self, monkeypatch):
         from notebook_intelligence.util import redact_env_secrets

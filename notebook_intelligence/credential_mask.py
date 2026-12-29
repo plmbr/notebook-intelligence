@@ -714,16 +714,27 @@ def restore_masked_mcp_config(posted: Any, stored: Any) -> Any:
     return result
 
 
-_AUTH_SCHEME_VALUE = re.compile(r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE)
+_STANDARD_AUTH_SCHEME = re.compile(
+    r"^(?:Bearer|Basic|Digest|Token)\s+\S", re.IGNORECASE
+)
+# ``Authorization: Key …``, ``SSWS …``, ``OAuth …`` (scheme word starts uppercase).
+_CUSTOM_AUTH_SCHEME = re.compile(r"^[A-Z][A-Za-z0-9+.-]*\s+\S")
+
+
+def _has_authorization_scheme(value: str) -> bool:
+    return bool(
+        _STANDARD_AUTH_SCHEME.match(value) or _CUSTOM_AUTH_SCHEME.match(value)
+    )
 
 
 def credential_parts(value: Any) -> list:
-    """The value as text, plus the token of a ``Bearer abc`` style value. Only
-    an authorization scheme is split off, so a passphrase such as
-    ``correct horse`` is one value and ``horse`` stays readable."""
+    """The value as text, plus the token of a ``Bearer abc`` style value. A
+    custom scheme (``Key``, ``SSWS``, ``OAuth``) is split the same way. A
+    passphrase such as ``correct horse`` is one value and ``horse`` stays
+    readable."""
     value = str(value)
     parts = [value]
-    if _AUTH_SCHEME_VALUE.match(value):
+    if _has_authorization_scheme(value):
         parts.append(value.split(None, 1)[1].strip())
     return parts
 
@@ -740,27 +751,47 @@ def mcp_secret_values(*maps: Any) -> list:
         if isinstance(values, dict)
         for key, value in values.items()
         if _is_credential(key, value)
-        or (isinstance(value, str) and _AUTH_SCHEME_VALUE.match(value))
+        or (isinstance(value, str) and _has_authorization_scheme(value))
         for part in credential_parts(value)
     ]
 
 
-_URL_PASSWORD = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]*:(?P<password>[^/\s@]+)@"
-)
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
+
+
+def _password_in_url_authority(authority: str) -> Optional[str]:
+    """Password from userinfo before the last ``@`` in a URL authority."""
+    at = authority.rfind("@")
+    if at < 0:
+        return None
+    userinfo = authority[:at]
+    colon = userinfo.find(":")
+    if colon < 0:
+        return None
+    return userinfo[colon + 1 :]
 
 
 def url_passwords(*values: Any) -> list:
     """The passwords in any ``scheme://user:password@host`` URL inside the given
     strings, wherever they sit (``--dsn=postgres://u:pw@db`` included), for
-    scrubbing text that may echo them. The login is the only part treated as a
-    secret, so the host stays readable in an error."""
-    return [
-        match.group("password")
-        for value in values
-        if isinstance(value, str)
-        for match in _URL_PASSWORD.finditer(value)
-    ]
+    scrubbing text that may echo them. A password may contain ``@``; the split
+    follows the last ``@`` before the host. The login is the only part treated
+    as a secret, so the host stays readable in an error."""
+    passwords = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        for match in _URL_SCHEME.finditer(value):
+            rest = value[match.end() :]
+            end = len(rest)
+            for index, char in enumerate(rest):
+                if char in "/?#":
+                    end = index
+                    break
+            password = _password_in_url_authority(rest[:end])
+            if password:
+                passwords.append(password)
+    return passwords
 
 
 def custom_header_secret_values(text: Any) -> list:
